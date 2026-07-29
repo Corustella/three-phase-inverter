@@ -31,7 +31,8 @@ extern "C" {
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-extern uint16_t adc_V[1];
+#define ADC_CHANNEL_COUNT 8U
+extern volatile uint16_t adc_V[ADC_CHANNEL_COUNT];
 extern float my;
 extern float wu;
 extern int anjian,anjiandcac,f,mode;

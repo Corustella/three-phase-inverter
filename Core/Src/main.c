@@ -53,7 +53,7 @@
 int flag1=0;
 int key_value=0;
 int M=0;
-uint16_t adc_V[1];
+volatile uint16_t adc_V[ADC_CHANNEL_COUNT];
 int anjian=0,f=50;
 int anjiandcac=0;
 int mode=0;
@@ -149,8 +149,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   HAL_Delay(200);
   HAL_TIM_Base_Start_IT(&htim4);
-  HAL_ADC_Start(&hadc1);
-  HAL_ADC_Start_DMA(&hadc1,(uint32_t*)adc_V,1);
+  HAL_ADC_Start_DMA(&hadc1,(uint32_t*)adc_V,ADC_CHANNEL_COUNT);
   OLED_Init();
   OLED_ColorTurn(0);
   OLED_DisplayTurn(0);

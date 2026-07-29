@@ -18,7 +18,7 @@ uint8_t i;
 float32_t V_in_alpha=0.0f,V_in_beta=0.0f;
 float32_t Vdelay[100];
 int count_fifo=0;
-int adc1,adc2,adc3,adc4,adc5,adc6,adc7;
+int adc1,adc2,adc3,adc4,adc5,adc6,adc7,adc8;
 int h=0,point;
 float sum_va=0,sum_ia=0,sum_vb=0,sum_ib=0,sum_vc=0,sum_ic=0,sum_dc,pianzhiU_sum=0,pianzhiU=0,pianzhiI_sum=0,pianzhiI=0;
 
@@ -35,6 +35,13 @@ void ADC_DAC_get_and_show2()
 void ADC_To_adx()
 {
 	adc1=adc_V[0];
+	adc2=adc_V[1];
+	adc3=adc_V[2];
+	adc4=adc_V[3];
+	adc5=adc_V[4];
+	adc6=adc_V[5];
+	adc7=adc_V[6];
+	adc8=adc_V[7];
 }
 //在开始前控制进行输出电流采样
 /*const int ADC5_AVG_NUM = 2000;//0.1s
