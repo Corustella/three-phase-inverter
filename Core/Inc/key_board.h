@@ -12,15 +12,7 @@
 #include <stdbool.h>
 #include "main.h"
 #include "stm32f4xx.h"
-#include "oled.h"
 
 void Key_init(void);
 int Read_Key(void);
-
-
-
-
-
-int getKeyValue(void);
-
 #endif /* INC_KEY_BOARD_H_ */

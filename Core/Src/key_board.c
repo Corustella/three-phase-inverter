@@ -4,61 +4,54 @@
  *  Created on: Jun 29, 2025
  *      Author: Administrator
  */
-#include"key_board.h"
-int keyrow;
+#include "key_board.h"
+
+static void Key_SetAllRowsLow(void)
+{
+	GPIOE->BSRR = (GPIO_PIN_1 | GPIO_PIN_3 | GPIO_PIN_4) << 16;
+	GPIOD->BSRR = GPIO_PIN_11 << 16;
+}
+
 void Key_init(void)
 {
-	keyrow = 0x01;
+	Key_SetAllRowsLow();
 }
+
 int Read_Key(void)
 {
-	int keycolumn[4]={};
-	int button_down=0,keydat=0, key_value=0;
+	static GPIO_TypeDef *const row_port[4] = {GPIOE, GPIOE, GPIOE, GPIOD};
+	static const uint16_t row_pin[4] = {
+		GPIO_PIN_1, GPIO_PIN_3, GPIO_PIN_4, GPIO_PIN_11
+	};
+	static const uint16_t col_pin[4] = {
+		GPIO_PIN_3, GPIO_PIN_4, GPIO_PIN_7, GPIO_PIN_10
+	};
+	uint32_t columns;
+	int row;
+	int col;
 
-	if (keyrow == 0x08)
-		keyrow = 0x01;
-	else
-		keyrow = keyrow << 1;
-	switch (keyrow)
+	for (row = 0; row < 4; ++row)
 	{
-	case 0x01:GPIOD->BSRR = GPIO_PIN_11 << 16;HAL_Delay(0);GPIOE->BSRR = GPIO_PIN_1;break;
-	case 0x02:GPIOE->BSRR = GPIO_PIN_1 << 16;HAL_Delay(0);GPIOE->BSRR = GPIO_PIN_3;break;
-	case 0x04:GPIOE->BSRR = GPIO_PIN_3 << 16;HAL_Delay(0);GPIOE->BSRR = GPIO_PIN_4;break;
-	case 0x08:GPIOE->BSRR = GPIO_PIN_4 << 16;HAL_Delay(0);GPIOD->BSRR = GPIO_PIN_11;break;
-	default:;
-	}
-	HAL_Delay(1);
+		Key_SetAllRowsLow();
+		row_port[row]->BSRR = row_pin[row];
 
-	keycolumn[0] = (GPIOD->IDR & GPIO_PIN_3) ? 1 : 0;
-	keycolumn[1] = (GPIOD->IDR & GPIO_PIN_4) ? 1 : 0;
-	keycolumn[2] = (GPIOD->IDR & GPIO_PIN_7) ? 1 : 0;
-	keycolumn[3] = (GPIOD->IDR & GPIO_PIN_10) ? 1 : 0;
-	button_down = (keycolumn[0]) + (keycolumn[1] << 1) + (keycolumn[2] << 2) + (keycolumn[3] << 3);
-	keydat = (keyrow << 4) + button_down;
-	//keyboard=0;
-	//OLED_ShowNum(64,80,key_value,2,16,1);
-	switch (keydat)
-	{
-	case 0x11:key_value = 1;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x12:key_value = 2;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x14:key_value = 3;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x18:key_value = 4;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x21:key_value = 5;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x22:key_value = 6;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x24:key_value = 7;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x28:key_value = 8;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x41:key_value = 9;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x42:key_value = 10;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x44:key_value = 11;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x48:key_value = 12;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x81:key_value = 13;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x82:key_value = 14;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x84:key_value = 15;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	case 0x88:key_value = 16;OLED_ShowNum(64,80,key_value,2,16,1);break;
-	default:key_value = 0;break;
+		/* GPIO建立时间远小于1 us，短暂NOP即可，避免后台扫描阻塞。 */
+		__NOP();
+		__NOP();
+		columns = GPIOD->IDR;
+
+		for (col = 0; col < 4; ++col)
+		{
+			if ((columns & col_pin[col]) != 0U)
+			{
+				Key_SetAllRowsLow();
+				return row * 4 + col + 1;
+			}
+		}
 	}
 
-	return key_value;
+	Key_SetAllRowsLow();
+	return 0;
 }
 
 

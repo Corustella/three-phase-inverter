@@ -31,11 +31,9 @@ extern "C" {
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#define ADC_CHANNEL_COUNT 8U
-extern volatile uint16_t adc_V[ADC_CHANNEL_COUNT];
-extern float my;
-extern float wu;
-extern int anjian,anjiandcac,f,mode;
+#define ADC_DUAL_RANK_COUNT 4U
+#define ADC_DMA_FRAME_COUNT 2U
+#define ADC_DMA_WORD_COUNT (ADC_DUAL_RANK_COUNT * ADC_DMA_FRAME_COUNT)
 /* USER CODE END Includes */
 
 /* Exported types ------------------------------------------------------------*/
@@ -61,6 +59,24 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define ADC_IIN_Pin GPIO_PIN_5
+#define ADC_IIN_GPIO_Port GPIOA
+#define RECT_BKIN_Pin GPIO_PIN_6
+#define RECT_BKIN_GPIO_Port GPIOA
+#define ADC_IA_Pin GPIO_PIN_0
+#define ADC_IA_GPIO_Port GPIOC
+#define ADC_IB_Pin GPIO_PIN_1
+#define ADC_IB_GPIO_Port GPIOC
+#define ADC_VAB_Pin GPIO_PIN_2
+#define ADC_VAB_GPIO_Port GPIOC
+#define ADC_VBC_Pin GPIO_PIN_3
+#define ADC_VBC_GPIO_Port GPIOC
+#define ADC_VDC_Pin GPIO_PIN_4
+#define ADC_VDC_GPIO_Port GPIOC
+#define ADC_VIN_Pin GPIO_PIN_5
+#define ADC_VIN_GPIO_Port GPIOC
+#define INV_BKIN_Pin GPIO_PIN_15
+#define INV_BKIN_GPIO_Port GPIOE
 #define USER_KEY_Pin GPIO_PIN_13
 #define USER_KEY_GPIO_Port GPIOC
 #define SPI_IMU_CS_Pin GPIO_PIN_12
