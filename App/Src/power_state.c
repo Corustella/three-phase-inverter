@@ -130,9 +130,21 @@ void PowerState_Step(PowerStateMachine *machine,
         break;
 
     case DISCHARGE:
-        if (PowerState_Confirmed(machine,
-                                 input->discharge_done,
-                                 cfg->discharge_confirm_samples))
+        /*
+         * A connected AC source can passively charge the DC link through
+         * the bridge, so waiting for a low bus would block every restart.
+         * Re-enter the complete startup chain only on an explicit request
+         * with valid measurement, passive precharge and phase conditions.
+         */
+        if (input->start_request && !input->stop_request
+            && input->measurement_valid
+            && input->precharge_done && input->phase_ready)
+        {
+            PowerState_Enter(machine, SELF_TEST);
+        }
+        else if (PowerState_Confirmed(machine,
+                                      input->discharge_done,
+                                      cfg->discharge_confirm_samples))
         {
             PowerState_Enter(machine, OFF);
         }

@@ -1,0 +1,6 @@
+App/Src/app_config.c:211:13:BoardPower_InverterConfigValid	16	static
+App/Src/app_config.c:266:13:BoardPower_RectifierConfigValid	48	static
+App/Src/app_config.c:174:34:BoardPower_GetConfig	0	static
+App/Src/app_config.c:368:6:BoardPower_ValidateModeConfig	8	static
+App/Src/app_config.c:396:6:BoardPower_ValidateConfig	0	static
+App/Src/app_config.c:401:6:BoardPower_ConfigValid	8	static

@@ -9,24 +9,57 @@ extern "C" {
 
 typedef struct
 {
+    AppFaultRawSample fast_history[APP_FAULT_FAST_HISTORY_DEPTH];
+    InverterControlOutput previous_control;
+    float cycle_peak_v[APP_FAULT_CYCLE_HISTORY_DEPTH];
+    uint32_t previous_control_sequence;
+    float partial_cycle_peak_v;
+    uint16_t partial_cycle_samples;
+    uint16_t cycle_target_samples;
+    uint8_t fast_write_index;
+    uint8_t fast_history_count;
+    uint8_t cycle_write_index;
+    uint8_t cycle_peak_count;
+    bool active;
+} AppFaultRecorder;
+
+typedef struct
+{
     InverterControl inverter;
-    /* 保留 ABI/源码兼容；仅逆变测试流程不初始化或执行以下整流状态。 */
     RectifierControl rectifier;
     Protection protection;
     PowerStateMachine state;
     const BoardPowerConfig *cfg;
+    const BoardPowerConfig *validated_cfg;
     app_mode_t mode;
+    app_mode_t validated_mode;
     inverter_run_mode_t inverter_run_mode;
+    AppFaultSnapshot fault_snapshot;
+    AppFaultRecorder fault_recorder;
+    uint32_t previous_iin_sequence;
+    uint32_t previous_vin_sequence;
     uint16_t mode0_dc_ready_count;
+    uint16_t previous_iin_raw;
+    uint16_t previous_vin_raw;
+    uint8_t rectifier_start_count;
+    float previous_iin_a;
+    float previous_vin_v;
     bool mode0_inverter_ready;
+    bool rectifier_dc_ready;
+    bool rectifier_start_ready;
+    bool previous_iin_valid;
+    bool previous_vin_valid;
+    bool board_config_valid;
     bool initialized;
 } AppControl;
 
 /**
- * @brief 初始化三相逆变测试控制实例。
- * @param[out] app 控制实例，成功时初始化逆变、保护和状态机。
- * @return 配置指针有效且逆变控制模块初始化成功时返回 true，否则返回 false。
- * @note 模式固定为 MODE2_INVERTER，初始状态为 OFF；本函数不直接使能 PWM。
+ * @brief 初始化三模式 AC-AC 控制实例。
+ * @param[out] app 控制实例，初始化逆变、保护、状态机，并尝试初始化整流。
+ * @return 配置指针及默认 MODE1 逆变控制有效时返回 true，否则返回 false。
+ * @note 整流参数无效不会连带破坏 MODE1；MODE0/MODE2 仍会被按模式配置
+ *       校验及整流控制 initialized 状态锁止。
+ * @note 默认模式为 MODE1_INVERTER，初始状态为 OFF；本函数不直接使能 PWM。
  */
 bool AppControl_Init(AppControl *app);
 
@@ -38,10 +71,12 @@ bool AppControl_Init(AppControl *app);
 void AppControl_Reset(AppControl *app);
 
 /**
- * @brief 在停机状态下确认逆变测试运行模式。
+ * @brief 在停机或 PWM 已关闭的故障锁存状态下选择运行模式。
  * @param[in,out] app 已成功初始化的控制实例。
- * @param[in] mode 仅接受 MODE2_INVERTER。
- * @return 仅当实例有效、状态为 OFF 且 mode 为 MODE2_INVERTER 时返回 true。
+ * @param[in] mode MODE0_FULL、MODE1_INVERTER 或 MODE2_RECTIFIER。
+ * @return 实例有效、mode 合法，且处于 OFF 或 PWM 已关闭的
+ *         FAULT_LATCH 时返回 true。
+ * @note 在 FAULT_LATCH 中切换模式不会清除锁存故障或启动 PWM。
  */
 bool AppControl_SetMode(AppControl *app, app_mode_t mode);
 
@@ -60,7 +95,7 @@ bool AppControl_SetInverterRunMode(AppControl *app,
  * @param[in,out] app 已成功初始化的控制实例。
  * @param[in] raw 当前 ADC 原始采样帧。
  * @param[in] command 本周期启停、联锁、故障及参考值命令。
- * @param[out] out 测量结果、状态、故障和逆变 PWM 命令；整流命令保持中性且禁用。
+ * @param[out] out 测量结果、状态、故障以及两级 PWM 命令。
  * @return 参数及实例有效时返回 true；控制环失败通过故障位和安全输出上报。
  * @note 典型调用周期为 20 kHz。流程为测量换算、保护判断、状态机更新、
  *       模式控制及 PWM 命令生成；未获准运行时输出 0.5 中性占空比并撤销使能。
@@ -77,10 +112,11 @@ bool AppControl_Step(AppControl *app,
 void App_Init(void);
 
 /**
- * @brief 确认全局 App 使用逆变测试模式。
- * @param[in] mode 仅接受 MODE2_INVERTER。
- * @return 仅当 App 已初始化、当前处于 OFF 且 mode 为 MODE2_INVERTER 时返回 true。
- * @warning 运行、故障锁存或放电过程中不能切换模式。
+ * @brief 选择全局 App 运行模式。
+ * @param[in] mode MODE0_FULL、MODE1_INVERTER 或 MODE2_RECTIFIER。
+ * @return App 已初始化、无启动请求、mode 合法，且处于 OFF 或
+ *         PWM 已关闭的 FAULT_LATCH 时返回 true。
+ * @warning 运行或放电过程中不能切换模式；故障模式切换不会清故障。
  */
 bool App_RequestMode(app_mode_t mode);
 
@@ -110,8 +146,10 @@ void App_RequestStop(void);
  *            高 16 位为 ADC2。
  * @param[in] sequence DMA 完整帧单调序号，用于检测陈旧或重复采样。
  * @return 打包格式和 App 状态均有效时返回 true。
- * @note 固定 rank 映射依次为 Iin/Vin、Ia/Ib、Vab/Vbc、Vdc/Vin诊断。
- * @note 逆变流程只使用 Ia、Ib、Vab、Vbc、Vdc，Vin 冗余诊断不再阻断采样帧。
+ * @note 固定 rank 映射依次为 Iin/Vin、Ib/Ia、Vab/Vbc、Vdc/Vin诊断。
+ * @note MODE1 只使用 Ib、Ia、Vab、Vbc。MODE2 只使用 Iin、Vin
+ *       Rank1 和 Vdc，不以 Rank4 的重复 Vin 诊断阻断单级测试。
+ *       MODE0 仍执行完整映射和两次 Vin 一致性检查。
  */
 bool App_ApplyAdcPairs(const uint32_t adc_cdr_pairs[4],
                        uint32_t sequence);
@@ -179,8 +217,8 @@ bool App_SetOutputLineVoltageReference(float line_rms);
  * @param[in] volts 允许范围为 30～65 V。
  * @return App 已初始化、设定值在范围内，并且处于无启动请求的 OFF，
  *         或 PWM 已禁止的 FAULT_LATCH 时返回 true。
- * @note Vdc 采样未连接；控制使用该设定值，输出线电压 RMS 自动设为
- *       APP_INVERTER_OUTPUT_LINE_RMS_RATIO * volts。
+ * @note MODE1 逆变单测继续用该设定值代替未接入的 Vdc；MODE0/MODE2
+ *       使用实测 Vdc。输出线电压 RMS 自动设为固定比例乘 volts。
  */
 bool App_SetDcVoltageReference(float volts);
 
@@ -193,14 +231,14 @@ void App_ResetFault(void);
 /**
  * @brief 更新板级预充完成联锁信号。
  * @param[in] done true 表示预充条件已满足。
- * @note 仅为兼容旧接口保留；逆变测试流程内部固定视为已完成。
+ * @note MODE1 内部视为已完成；MODE0/MODE2 会真实使用该联锁。
  */
 void App_SetPrechargeDone(bool done);
 
 /**
  * @brief 更新板级输入相位或同步就绪联锁信号。
  * @param[in] ready true 表示相位条件已满足。
- * @note 仅为兼容旧接口保留；逆变测试流程内部固定视为已就绪。
+ * @note MODE1 内部视为已就绪；MODE0/MODE2 会真实使用该联锁。
  */
 void App_SetPhaseReady(bool ready);
 

@@ -11,6 +11,8 @@ extern "C" {
 #define APP_PI_F        (3.14159265358979323846f)
 #define APP_SQRT3_F     (1.73205080756887729353f)
 #define APP_INV_SQRT3_F (0.57735026918962576451f)
+#define APP_FAULT_FAST_HISTORY_DEPTH  (16U)
+#define APP_FAULT_CYCLE_HISTORY_DEPTH (32U)
 
 typedef struct
 {
@@ -78,8 +80,8 @@ typedef struct
 typedef enum app_mode_t
 {
     MODE0_FULL = 0,
-    MODE1_RECTIFIER = 1,
-    MODE2_INVERTER = 2
+    MODE1_INVERTER = 1,
+    MODE2_RECTIFIER = 2
 } app_mode_t;
 
 typedef enum inverter_run_mode_t
@@ -101,6 +103,73 @@ typedef enum app_state_t
 
 typedef struct
 {
+    uint32_t sample_sequence;
+    uint16_t pc0_raw;
+    uint16_t pc1_raw;
+    uint16_t pc2_raw;
+    uint16_t pc3_raw;
+} AppFaultRawSample;
+
+typedef struct
+{
+    AlphaBeta voltage_reference;
+    AlphaBeta voltage_measured;
+    AlphaBeta current_reference;
+    AlphaBeta current_measured;
+    AlphaBeta voltage_command;
+    uint32_t sample_sequence;
+    float duty_a;
+    float duty_b;
+    float duty_c;
+    float applied_scale;
+    bool saturated;
+    bool valid;
+} AppFaultControlSample;
+
+typedef struct
+{
+    inverter_run_mode_t inverter_run_mode;
+    fault_flags_t faults;
+    uint32_t sample_sequence;
+    float dc_voltage_reference_v;
+    float vab_v;
+    float vbc_v;
+    float va_v;
+    float vb_v;
+    float vc_v;
+    float ia_a;
+    float ib_a;
+    float iin_a;
+    float previous_iin_a;
+    float vin_v;
+    float previous_vin_v;
+    float vdc_v;
+    uint32_t previous_iin_sequence;
+    uint32_t previous_vin_sequence;
+    uint16_t iin_raw;
+    uint16_t previous_iin_raw;
+    uint16_t vin_raw;
+    uint16_t previous_vin_raw;
+    bool previous_iin_valid;
+    bool previous_vin_valid;
+    AppFaultRawSample trigger_raw;
+    /* Oldest-to-newest samples immediately before the trip frame. */
+    AppFaultRawSample fast_history[APP_FAULT_FAST_HISTORY_DEPTH];
+    AppFaultControlSample previous_control;
+    /* Entry 0 is the most recent completed fundamental-cycle window. */
+    float cycle_peak_v[APP_FAULT_CYCLE_HISTORY_DEPTH];
+    /* Pre-trip peak in the current incomplete cycle; excludes trigger_raw. */
+    float partial_cycle_peak_v;
+    uint16_t partial_cycle_samples;
+    uint16_t pc2_raw;
+    uint16_t pc3_raw;
+    uint8_t fast_history_count;
+    uint8_t cycle_peak_count;
+    bool valid;
+} AppFaultSnapshot;
+
+typedef struct
+{
     float inverter_a;
     float inverter_b;
     float inverter_c;
@@ -119,14 +188,18 @@ typedef struct
     float dc_voltage_v;
     float output_line_voltage_reference_v;
     float dc_voltage_reference_v;
+    float iin_a;
     float ia_a;
     float ib_a;
     float vab_v;
     float vbc_v;
+    uint16_t iin_raw;
+    AppFaultSnapshot fault_snapshot;
     fault_flags_t faults;
     uint32_t sample_sequence;
     bool board_config_valid;
     bool pwm_allowed;
+    bool rectifier_dc_ready;
 } AppStatus;
 
 typedef struct

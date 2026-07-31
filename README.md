@@ -4,7 +4,9 @@
 
 > **安全状态说明**
 >
-> 当前代码可以编译、执行主机算法测试并下载到控制板进行无功率调试，但**默认拒绝进入 `RUN`**。`App/Src/app_config.c` 中 ADC 增益、控制器参数和功率级确认项仍是安全占位值，`config_valid=false`；功率级使能、预充完成和相位就绪信号也尚未接入板级 GPIO。完成实测标定、死区确认、保护阈值确认和板级联锁前，不应连接满电压功率回路。
+> 用户已确认 `Iin/Ia` 使用同型电流采样模块、`Vin/Vab` 使用同型电压采样模块，因此复用对应标定并开放三种模式。复用后的电流有效量程约为 −5.90～+5.68 A；为留出测量余量，整流 PI 输出限为 3 A RMS（4.24 A 峰值），输入软件过流阈值为 5 A。若需仿真的 5 A RMS 上限，必须先扩大采样量程。MODE1 未接 PC4 时仍只用用户 SET 值作为调制用 Vdc。
+>
+> 该 3 A RMS 限制属于硬件安全降额，不能保证仿真中的 32 V 线电压、2 A 三相满载点：36 V 输入时，即使功率因数和效率均按 100% 计算也需要约 3.08 A，31 V 输入时约需 3.58 A。扩大并重新标定输入电流量程前，应降低 MODE0 最大负载。
 
 ## 1. 工程结构
 
@@ -90,7 +92,7 @@ ADC CDR 数据
   → 根据模式设置 CCER 和 MOE
 ```
 
-快速环为固定时间、固定内存算法，不动态分配内存；各核心算法的单次时间复杂度和额外空间复杂度均为 `O(1)`。
+快速环不动态分配内存。除一周波 RMS 外，各核心算法单拍时间和空间均为 `O(1)`；RMS 使用固定 400 点环形窗口，单拍 `O(1)`、固定占用 1600 B，显式复位窗口为 `O(400)`。
 
 ### 2.3 后台任务
 
@@ -109,9 +111,9 @@ ADC CDR 数据
 
 | 模式 | 功能 | PWM 行为 |
 |---|---|---|
-| `MODE0_FULL` | 单相整流与三相逆变联动 | 先运行整流级；母线软启动参考接近目标且实测 `Vdc` 连续满足容差后，再开放逆变级 |
-| `MODE1_RECTIFIER` | 单独测试整流级 | 只开放 TIM8，TIM1 保持关闭 |
-| `MODE2_INVERTER` | 单独测试逆变级 | 只开放 TIM1，TIM8 保持关闭；需外接隔离、限流直流源 |
+| `MODE0_FULL` | 单相整流与三相逆变联动 | 先运行 TIM8；软启动参考和滤波后的真实 `Vdc` 均进入目标 ±5 V，连续 1000 拍（50 ms）后才开放 TIM1 |
+| `MODE1_INVERTER` | 单独测试三相逆变级 | 只开放 TIM1，TIM8 保持关闭；复用已实测参数，SET 值作为未接采样的 Vdc |
+| `MODE2_RECTIFIER` | 单独测试单相整流级 | 只开放 TIM8，TIM1 保持关闭；使用真实 `Vin/Iin/Vdc` |
 
 模式只能在 `OFF` 状态切换。切换模式不会绕过预充、相位就绪、测量有效、参数有效或故障联锁。
 
@@ -133,14 +135,14 @@ RUN / READY / PRECHARGE
 只有同时满足下列条件时 `PowerStateMachine` 才允许 PWM：
 
 - 状态为 `RUN`；
-- `BoardPower_ConfigValid()` 返回真；
+- `BoardPower_ValidateModeConfig()` 对当前模式返回真；
 - 当前测量帧有效；
 - 预充完成；
 - 相位就绪；
 - 没有有效或锁存故障；
 - 没有停机请求。
 
-当前 `App_SetPrechargeDone()` 和 `App_SetPhaseReady()` 已提供接口，但尚无实际 GPIO/检测逻辑调用它们，所以默认无法进入 `RUN`。
+MODE1 内部视为预充和相位条件已满足，以保留原逆变单测流程；MODE0/MODE2 使用真实 `Vdc` 和完整 20 ms 输入 RMS 窗口建立启动条件，也可通过 `App_SetPrechargeDone()`、`App_SetPhaseReady()` 接入额外板级联锁。
 
 ## 4. 输入采样引脚
 
@@ -150,8 +152,8 @@ RUN / READY / PRECHARGE
 |---|---:|---:|---:|---|
 | 输入电流 `Iin` | PA5 | ADC1_IN5 | ADC1 Rank 1 | 单相整流输入电流 |
 | 输入电压 `Vin` | PC5 | ADC2_IN15 | ADC2 Rank 1 | 单相交流输入电压 |
-| 输出电流 `Ia` | PC0 | ADC1_IN10 | ADC1 Rank 2 | 三相 A 相电流 |
-| 输出电流 `Ib` | PC1 | ADC2_IN11 | ADC2 Rank 2 | 三相 B 相电流 |
+| 输出电流 `Ib` | PC0 | ADC1_IN10 | ADC1 Rank 2 | 三相 B 相电流 |
+| 输出电流 `Ia` | PC1 | ADC2_IN11 | ADC2 Rank 2 | 三相 A 相电流 |
 | 线电压 `Vab` | PC2 | ADC1_IN12 | ADC1 Rank 3 | `Va−Vb` |
 | 线电压 `Vbc` | PC3 | ADC2_IN13 | ADC2 Rank 3 | `Vb−Vc`，不是 `Vcb` |
 | 直流母线 `Vdc` | PC4 | ADC1_IN14 | ADC1 Rank 4 | 直流母线电压 |
@@ -162,7 +164,7 @@ RUN / READY / PRECHARGE
 | CDR 字 | 低 16 位 ADC1 | 高 16 位 ADC2 |
 |---:|---|---|
 | Rank 1 | `Iin` | `Vin` |
-| Rank 2 | `Ia` | `Ib` |
+| Rank 2 | `Ib` | `Ia` |
 | Rank 3 | `Vab` | `Vbc` |
 | Rank 4 | `Vdc` | `Vin_diag` |
 
@@ -174,7 +176,8 @@ ADC 当前配置：
 - 每通道采样时间 28 个 ADC 周期；
 - ADC1 由 TIM8 TRGO 上升沿触发；
 - DMA2 Stream0、Channel 0，32 位外设/内存宽度，循环双帧，高优先级；
-- `Vin` 两次采样默认允许相差 9 个 ADC 码，实际阈值可通过配置修改。
+- MODE0 中 `Vin` 两次采样默认允许相差 9 个 ADC 码；MODE2 单级测试
+  使用 Rank1 的 PC5/Vin，不以紧跟悬空 PC3 后的 Rank4 重复值阻断采样。
 
 ADC 物理量换算统一使用：
 
@@ -209,12 +212,17 @@ TIM1 使用 AF1、中心对齐 PWM1 和互补输出。奇数引脚为高侧，�
 
 ### 5.2 单相整流级：TIM8
 
-TIM8 使用 AF3、中心对齐 PWM1 和互补输出。
+TIM8 使用 AF3、中心对齐 PWM 和互补输出；CH1 为 PWM2，CH2 为 PWM1。
 
 | 桥臂 | 高侧 HI | 低侧 LI | 定时器通道 | 占空比字段 |
 |---|---|---|---|---|
 | 桥臂 A | PC7 | PB0 | TIM8_CH2 / CH2N | `rectifier_a` → CCR2 |
-| 桥臂 B | PC6 | PA7 | TIM8_CH1 / CH1N | `rectifier_b` → CCR1 |
+| 桥臂 B | PA7 | PC6 | TIM8_CH1N / CH1 | CH1 使用 PWM2，`rectifier_b` → CCR1 |
+
+桥臂 B 的实物 HI/LI 与 TIM8 主/互补输出顺序相反，因此 CH1 使用 PWM2，
+让 CH1N 的载波相位与普通 PWM1 高侧输出一致；CCR1 直接接收逻辑占空比。
+桥臂 A 保持 PWM1。两路极性仍为高有效，继续由 TIM8 互补输出和死区单元
+保证上下管互锁。
 
 整流调制为两桥臂反相的单极性 SPWM：
 
@@ -224,6 +232,21 @@ duty_b = 0.5 - 0.5 × modulation
 ```
 
 最终占空比受 `duty_min`、`duty_max` 限制，实际施加调制量会反馈给 QPR 进行抗饱和处理。
+
+整流算法保持用户指定 `NUEDC2026A_SVPWM.slx` 的控制关系和主要参数，模式调度及桥臂映射参考 [ArbeiterKlassen/three-phase-ACAC](https://github.com/ArbeiterKlassen/three-phase-ACAC)：
+
+```text
+Vin_rms = sqrt(sum(Vin[k]², k=0..399) / 400)
+eV       = Vdc_ref - Notch100Hz(Vdc)
+Iamp     = PI(eV),             Kp=1, Ki=1, 固件限幅 0..3 A RMS
+Iref     = Iamp × Vin / Vin_rms
+eI       = Iref - Iin
+VL       = QPR(eI),            Kp=5, Kr=60, ωc=5 rad/s, ωr=2π×50
+Vbridge  = Vin - VL
+modulation = Vbridge / Vdc
+```
+
+RMS 和电流内环以 20 kHz 更新；100 Hz 母线陷波及电压外环每 20 拍、即 1 kHz 更新。PI 下限固定为 0，因此 `Iref×Vin = Iamp×Vin²/Vin_rms ≥ 0`，软件只允许交流侧向直流侧送能。SLX 的 PI 上限为 5 A；固件根据已确认采样量程收紧为 3 A RMS。相较仿真额外保留软启动、2%～98% 占空比边界、实际施加量抗饱和和全局故障封锁，均属于功率硬件安全包络，不改变主控制方程。
 
 ### 5.3 PWM 时基和同步
 
@@ -240,7 +263,7 @@ RCR = 1
 - TIM8 以 ITR0、Reset Slave Mode 跟随 TIM1；
 - TIM8 CH4 不输出到引脚，仅以 PWM2、CCR4=4198 在载波峰值附近产生 ADC TRGO；
 - TIM8 CH3 完全未使用；
-- 当前 `DTG=25`，在 168 MHz 定时器时钟下约为 149 ns，**只是占位值**，必须结合驱动传播延时和功率管实测后修改；
+- TIM1/TIM8 均使用 `DTG=0x94`（十进制 148），在 168 MHz、CKD=DIV1 下编码为 168 个 `tDTS`，死区为 1.000 μs；
 - `AOE=0`，Break 后不会自动恢复输出。
 
 ### 5.4 Break 输入
@@ -260,15 +283,15 @@ RCR = 1
 
 ### 5.5 尚未分配的关键板级信号
 
-以下信号目前没有确定 GPIO，也没有板级实现：
+以下信号目前没有确定 GPIO，也没有独立板级实现：
 
 - `EN_INV`：逆变驱动使能；
 - `EN_RECT`：整流驱动使能；
-- 预充继电器控制及 `precharge_done`；
-- 输入相位/锁相完成信号及 `phase_ready`；
+- 预充继电器控制及外部 `precharge_done`；
+- 外部输入同步确认 `phase_ready`；
 - 独立的驱动器故障读回（除 BKIN 外）。
 
-确定原理图后，应在板级适配层实现这些信号，并调用 `App_SetPrechargeDone()`、`App_SetPhaseReady()`；不能直接在算法层把标志常置为真。
+当前 MODE0/MODE2 以实测 `Vdc≥27 V` 作为内建预充条件，以 400 点 `Vin_rms≥10 V` 作为内建输入就绪条件；外部接口可补充板级联锁。确定原理图后仍应在板级适配层实现 EN/SD、预充继电器和故障读回，不能依赖软件 PWM 禁止代替驱动器硬关断。
 
 ## 6. 人机接口和其他引脚
 
@@ -304,46 +327,30 @@ SPI3 外设配置为 2 线主机模式，当前 OLED 驱动只执行发送；数
 
 | 按键 | 操作条件 | 功能及 OLED 预期变化 |
 |---|---|---|
-| `1` 短按 | `OFF`，或PWM关闭的 `FAULT` | 选择闭环 `CL`；电压外环QPR和电流内环QPR参与控制 |
-| `2` 短按 | `OFF`，或PWM关闭的 `FAULT` | 选择诊断开环 `OL`；绕过四个QPR，软启动后的60 Hz参考直接送入SVPWM |
-| `A` 短按 | 仅 `OFF` 状态接受 | 在 30 Hz 和 60 Hz 间切换；上电默认 60 Hz，第一次按下应切换为 30 Hz |
+| `0` 短按 | 仅 `OFF` | 选择 `MODE0 FULL`，先整流后逆变 |
+| `1` 短按 | 仅 `OFF` | 选择 `MODE1 INV`；这是上电默认模式 |
+| `2` 短按 | 仅 `OFF` | 选择 `MODE2 RECT` |
+| `A` 短按 | 仅 `OFF` 且当前模式含逆变级 | 在 30 Hz 和 60 Hz 间切换；上电默认 60 Hz |
 | `B` / `C` 短按 | `OFF`，或PWM关闭的 `FAULT` | SET分别减/加1 V；OUT按`SET×32/60`自动更新 |
 | `#` 持续按住至少 2 s | 已选择模式，且启动安全条件满足 | 提交启动请求；它不是点按键，未达到 2 s 不启动 |
 | `D` 短按 | 任意状态 | 立即撤销启动请求，并在状态机处理前先行关闭 TIM1/TIM8 两级 PWM |
 | `*` 持续按住至少 2 s | 当前为 `FAULT_LATCH`，且 PA6、PE15 两路 BKIN 均为低 | 清除硬件 Break 标志并请求复位故障；正常 `OFF` 状态按下不会发生可见变化 |
 
-上电默认 `CL`。按下 `#` 形成待启动请求后，以及 `SELF_TEST/PRECHARGE/READY/RUN/DISCHARGE` 期间，`1/2` 均不能切换控制方式。开环只绕过控制器反馈，ADC有效性、过流、输出过压、BKIN、循环超时、状态机及故障锁存仍全部有效。
+上电默认 `MODE1_INVERTER + CL`。按下 `#` 形成待启动请求后，以及 `SELF_TEST/PRECHARGE/READY/RUN/DISCHARGE/FAULT_LATCH` 期间，`0/1/2` 均不能切换模式。诊断开环接口仍保留给软件调试，但键盘不再用 `1/2` 切换 CL/OL。
 
-#### 6.2.1 当前固件为什么按 `#` 仍不启动
+#### 6.2.1 启动请求被拒绝时的检查顺序
 
-仓库中的安全默认配置会让 OLED 显示 `CFG:LOCKED`：
+当前配置已启用，不再以 `CFG:LOCKED` 作为默认停机手段。长按 `#` 后仍未进入 `RUN` 时，按以下顺序检查：
 
-- `g_board_power_config` 的六项实机确认标志仍为 `false`；
-- 七路 ADC 的实测增益尚未写入，默认增益为 0；
-- 闭环控制参数还没有根据实机或最终仿真整定。
+1. 确认 MCU 已从调试断点恢复运行；CPU 停住时不会扫描键盘或处理 ADC。
+2. 确认 OLED 不在 `FAULT`，PA6/PE15 两路 BKIN 均为低，且没有 ADC、过流、过压或 50 μs 快环超时故障。
+3. MODE1：确认 PC0/PC1、PC2/PC3 原始值在标定范围内，外接隔离限流直流源与 SET 一致。
+4. MODE2/MODE0：确认 PC4 实测 `Vdc≥27 V`，并已累计完整 400 点且 `Vin_rms≥10 V`；MODE0 还要求两次 PC5 采样相差不超过 9 码。
+5. MODE0：OLED `RECT:RDY` 只会在软启动参考与滤波 Vdc 同时进入 ±5 V，并连续保持 1000 拍后出现；此前 TIM1 必须保持关闭。
 
-因此当前固件允许在 `OFF` 状态使用 `0/1/2/A` 检查键盘和 UI，但即使长按 `#`，状态机也会拒绝进入 `RUN`，TIM1/TIM8 的 `MOE` 保持关闭。这是功率级安全锁，不代表键盘没有被扫描。不要只为观察 PWM 而把安全标志改为 `true`；必须先完成 ADC 标定、驱动引脚、死区、功率级和保护阈值确认。
+验证模式按键时，OLED 显示 `OFF` 后依次短按 `0/1/2`，应在约 100 ms 内显示 `FULL/INV/RECT`。若处于 `FAULT_LATCH`，先排除故障源，再在 PA6、PE15 均为低时长按 `*` 复位；故障源仍存在时会立即重新锁存。
 
-验证键盘是否工作的最直接方法：
-
-1. 确认 MCU 正在运行。若通过 CubeIDE 的 Debug 启动并停在 `main()`，先按 `F8`（Resume）；CPU 停住时不会扫描键盘。
-2. OLED 显示 `OFF` 时短按 `1`，模式应在 100 ms 左右更新为 `MODE1 RECT`。
-3. 再短按 `2`，应更新为 `MODE2 INV`。
-4. 短按 `A`，频率应在 30 Hz 与 60 Hz 之间切换。
-
-不要使用 `0`、`#` 或 `*` 作为首次按键测试：`0` 是默认模式，`#` 在 `CFG:LOCKED` 下不能启动，`*` 只在故障锁存时有效，三者都可能在键盘正常时表现为“没有变化”。
-
-如果 OLED 状态已经是 `FAULT`，`0/1/2/A` 也会被拒绝，因为模式和频率只能在 `OFF` 修改。应先排除故障源，再在 PA6、PE15 均为低时长按 `*` 复位；如果故障源仍存在，状态机会立即回到 `FAULT`。
-
-2026-07-30 对当前 Debug 固件的在线检查结果如下：
-
-- `g_app.initialized=true`，`s_last_key_scan` 随 `HAL_GetTick()` 推进，说明后台扫描正在运行；
-- `s_key_candidate/s_key_stable` 能从键值 `1` 恢复为无键 `0`，说明矩阵扫描能够识别按下与释放；
-- 当前状态为 `FAULT_LATCH`，锁存故障掩码为 `0x301`；
-- 两次 Vin 原始采样为 921 和 894，相差 27 码，超过当前 9 码诊断阈值，触发测量故障；
-- Debug 构建实测快速环最坏为 6686 个 CPU 周期，在 168 MHz 下约为 39.8 µs，超过 20 µs 门限，触发快速环超时。
-
-因此这次“按键无反应”的直接原因是故障状态拒绝控制请求，不是键盘驱动未执行。用于实时运行时间验收时应烧录 Release 构建；同时必须先检查 PC5 输入电压采样是否悬空、噪声是否过大、两次采样的时序和诊断阈值是否与实测前端匹配。不要仅通过放宽阈值来掩盖采样链问题。
+不要仅通过放宽采样诊断或保护阈值来掩盖前端悬空、噪声、时序或极性错误。
 
 #### 6.2.2 键盘接线和扫描方式
 
@@ -415,15 +422,15 @@ NMI、HardFault、MemManage、BusFault 和 UsageFault 处理函数也会直接�
 | `App_SetInverterRunMode(mode)` | `INVERTER_CLOSED_LOOP` 或 `INVERTER_OPEN_LOOP` | 是否接受 | 仅在PWM关闭且无待启动请求的 `OFF/FAULT` 接受 |
 | `App_RequestStart()` | 无 | 无 | 设置启动请求；不会绕过配置、预充、相位和故障条件 |
 | `App_RequestStop()` | 无 | 无 | 撤销启动请求，状态机转入放电 |
-| `App_ApplyAdcPairs(pairs, sequence)` | 4 个 CDR 字、帧序号 | 帧是否通过诊断 | 解包双 ADC 并检查两次 `Vin` 采样差值 |
+| `App_ApplyAdcPairs(pairs, sequence)` | 4 个 CDR 字、帧序号 | 帧是否通过诊断 | MODE1 只取 PC0～PC3 的逆变量；MODE2 使用 Iin、Vin Rank1、Vdc；MODE0 解包全帧并检查两次 `Vin` 采样差值 |
 | `App_ApplyAdcSamples(samples, sequence)` | 8 个交错 ADC 样本 | 是否有效 | 供主机测试使用的打包辅助接口 |
 | `App_FastStep20kHz()` | 使用已提交帧 | 无 | 执行标定、保护、状态机和当前选择的CL/OL控制，更新公开状态和 PWM 命令 |
 | `App_TripFromISR(faults)` | 故障位掩码 | 无 | 可从中断安全调用，原子锁存故障并撤销使能 |
 | `App_GetPwmCommand()` | 无 | `AppPwmCommand*` | 读取五路归一化占空比及两级使能请求 |
 | `App_GetStatus()` | 无 | `AppStatus*` | 读取模式、状态、频率、Vdc、故障和配置状态；后台读取时应短暂关中断复制 |
-| `App_SetOutputFrequency(hz)` | 30 或 60 | 是否接受 | 仅在 `OFF` 接受，并重建 QPR 系数和相位递推步长 |
+| `App_SetOutputFrequency(hz)` | 30 或 60 | 是否接受 | 仅 MODE0/MODE1 的 `OFF` 接受，并重建逆变 QPR 系数和相位递推步长 |
 | `App_SetOutputLineVoltageReference(line_rms)` | 三相线电压 RMS | 是否接受 | 校验范围后换算为相电压 RMS，即 `line_rms/√3` |
-| `App_SetDcVoltageReference(volts)` | 母线目标电压 | 是否接受 | 设置整流级软启动目标 |
+| `App_SetDcVoltageReference(volts)` | 30～65 V | 是否接受 | MODE0/MODE2 设置整流软启动目标；MODE1 同时作为未接 Vdc 的调制设定 |
 | `App_ResetFault()` | 无 | 无 | 撤销使能、清 ISR 故障暂存并发出单拍复位请求；目标板应通过 BKIN 安全检查后调用 |
 | `App_SetPrechargeDone(done)` | 布尔值 | 无 | 板级适配层提交预充完成状态 |
 | `App_SetPhaseReady(ready)` | 布尔值 | 无 | 板级适配层提交输入相位/同步就绪状态 |
@@ -435,9 +442,11 @@ NMI、HardFault、MemManage、BusFault 和 UsageFault 处理函数也会直接�
 | 函数 | 作用 |
 |---|---|
 | `BoardPower_GetConfig()` | 返回集中式板级配置。GCC 下为弱符号，可由板级文件覆盖，但仍必须通过集中安全校验 |
-| `BoardPower_ValidateConfig()` | 检查六项确认标志、七路 ADC 标定、控制器参数、限幅和保护阈值 |
+| `BoardPower_ValidateModeConfig()` | 只检查当前模式实际使用的 ADC 标定、控制器参数、限幅和保护阈值 |
+| `BoardPower_ValidateConfig()` | 按 MODE0 对两级及全部七路采样执行完整校验 |
 | `Measurement_UnpackDualAdcPairs()` | 按固定 Rank 从四个 CDR 字解出八个 12 位采样结果 |
 | `Measurement_Convert()` | 应用偏置/增益，检查原始范围，并重构 `Ic/Vca/Va/Vb/Vc` |
+| `Measurement_ConvertRectifier()` | 只换算 `Iin/Vin/Vdc`，不要求未使用的三相通道 |
 | `PhaseRecurrence_Init/SetFrequency()` | 只在初始化或切频时用 `sinf/cosf` 生成递推系数 |
 | `PhaseRecurrence_Step()` | 20 kHz 中只做正交乘加，每 256 拍归一化一次，不使用正弦查表 |
 | `PhaseRecurrence_GetThreePhase()` | 生成标准正相序 `A=sinθ`、`B=sin(θ−120°)`、`C=sin(θ+120°)` |
@@ -446,7 +455,7 @@ NMI、HardFault、MemManage、BusFault 和 UsageFault 处理函数也会直接�
 | `QprController_TrackOutput()` | 把 PWM 实际施加量回写控制器，避免过调制后积分式积累 |
 | `PiController_Step()` | 梯形积分 PI，支持回算或条件积分抗饱和 |
 | `NotchFilter_Init/Step()` | 建立并执行 Tustin 离散二阶陷波器；整流母线环使用 100 Hz 陷波 |
-| `RectifierControl_Step()` | 20 kHz 输入电流 QPR；每 20 拍更新 1 kHz 的 Vin RMS、Vdc 陷波和母线 PI；执行 Vdc 软启动 |
+| `RectifierControl_Step()` | 20 kHz 更新 400 点 Vin 真 RMS和输入电流 QPR；每 20 拍更新 1 kHz 的 Vdc 陷波和母线 PI；执行 Vdc 软启动 |
 | `RectifierPwm_Generate()` | 把整流调制量转换为两桥臂反相占空比并限幅 |
 | `InverterControl_Step()` | 相电压 αβ 外环 QPR 产生电流参考，电流内环 QPR 产生桥电压命令，再调用 SVPWM |
 | `InverterControl_StepOpenLoop()` | 绕过四个QPR，把软启动后的 αβ 电压参考直接送入 SVPWM |
@@ -485,7 +494,7 @@ OLED 显示最低有效故障位的序号，`0` 表示无故障：
 | 7 | `PROTECTION_FAULT_DC_UNDERVOLTAGE` | `RUN` 时直流母线欠压 |
 | 8 | `PROTECTION_FAULT_OUTPUT_OVERVOLTAGE` | 任一重构相电压 `Va/Vb/Vc` 绝对值超限 |
 | 9 | `PROTECTION_FAULT_EXTERNAL` | BKIN、驱动或外部故障 |
-| 10 | `PROTECTION_FAULT_LOOP_OVERRUN` | 20 kHz 快速环执行时间超过 20 µs |
+| 10 | `PROTECTION_FAULT_LOOP_OVERRUN` | 20 kHz 快速环执行时间超过一个完整周期，即 50 µs |
 | 11 | `PROTECTION_FAULT_CONTROL` | 控制器参数、状态或数值计算失败 |
 
 中断优先级为：
@@ -502,7 +511,7 @@ OLED 显示最低有效故障位的序号，`0` 表示无故障：
 
 ## 9. 上电前必须完成的配置
 
-不要只把 `config_valid` 改为 `true`。`BoardPower_ValidateConfig()` 会继续检查以下内容：
+当前七个确认字段已按本次硬件信息置为 `true`，但 `BoardPower_ValidateModeConfig()` 仍会逐项检查当前模式所需内容，不能用单一标志绕过：
 
 1. 七路 ADC 的零点、每码比例、极性和合法原始范围；
 2. 逆变电压/电流 QPR 参数；
@@ -510,15 +519,16 @@ OLED 显示最低有效故障位的序号，`0` 表示无故障：
 4. 输入/相电流、输入/母线/输出电压保护阈值；
 5. 功率管、驱动器、桥臂极性和整流电流参考极性；
 6. 实测安全死区；
-7. 预充、相位就绪、驱动 EN/SD 和外部 FAULT 板级逻辑。
+7. 实测 Vdc、20 ms 输入 RMS、BKIN 和外部 FAULT 状态。
 
-建议新增一个板级配置源文件，以强符号覆盖弱函数 `BoardPower_GetConfig()`，集中放置实测配置；不要把标定常数散落在 ADC 中断或控制算法中。
+本次按用户确认，`Iin` 复用 `Ia` 的同型 TA 标定，`Vin` 复用 `Vab` 的同型 TV 标定，已有 `Vdc/Ia/Ib/Vab/Vbc` 数值保持不变。配置校验还会确认 Iin 可测范围同时覆盖 3 A RMS 控制峰值和 5 A 软件过流阈值，并强制瞬时过流阈值高于 RMS 指令的正弦峰值；未来更换采样模块时应同步更新标定、限幅和阈值，不要只改单项。
 
-六个确认字段必须在对应实测完成后才置真：
+集中确认字段如下；后续硬件改版导致任一项失效时，应重新置假并完成验证：
 
 ```c
 config_valid
 adc_calibrated
+rectifier_adc_calibrated
 gate_driver_pins_valid
 power_stage_valid
 deadtime_valid
@@ -539,14 +549,15 @@ powershell -ExecutionPolicy Bypass -File .\host_tests\run_tests.ps1
 
 测试不依赖 HAL 或 STM32 寄存器，覆盖：
 
-- ADC 标定和相量重构；
+- MODE1 与 MODE2 的独立 ADC 标定路径、全帧换算和相量重构；
 - 30/60 Hz 无查表相位递推和标准相序；
 - PI、Tustin QPR 和 100 Hz 陷波；
 - SVPWM 线电压关系、零序注入和过调制缩放；
-- 整流单极性 SPWM、慢环和 Vdc 软启动；
+- 整流单极性 SPWM、400 点 RMS、单向功率约束、慢环和 Vdc 软启动；
 - 逆变电压/电流双闭环；
 - 故障锁存和完整状态机；
-- 配置无效时的 RUN/PWM 硬锁止。
+- MODE2 单级运行、MODE0 先整流后逆变及全局故障封锁；
+- 按模式配置无效时的 RUN/PWM 硬锁止。
 
 ### 10.2 STM32CubeIDE
 
@@ -560,13 +571,13 @@ powershell -ExecutionPolicy Bypass -File .\host_tests\run_tests.ps1
 
 ## 11. 建议的硬件验证顺序
 
-1. 母线断电、驱动 EN/SD 关闭，下载固件并确认 OLED 显示 `CFG:LOCKED`。
+1. 母线断电、驱动 EN/SD 关闭，下载固件并确认上电默认为 `INV OFF`，两级 MOE/CCER 均关闭。
 2. 用信号源向 ADC 前端注入已知小信号，完成七路偏置、增益和极性标定。
 3. 不接功率母线，用示波器检查 TIM1/TIM8 的 20 kHz、互补极性、同步关系和死区。
 4. 分别拉高 PE15、PA6，确认对应 BKIN 立即清 MOE，且全局故障锁存后不会自动恢复。
-5. 实现并测试 EN/SD、预充和相位就绪板级逻辑，再解除配置锁。
-6. `MODE2_INVERTER` 使用 10～15 V 隔离限流直流源、小电压参考和阻性负载调试。
-7. `MODE1_RECTIFIER` 使用隔离低压交流源及可吸能直流负载调试。
+5. 实现并测试 EN/SD、预充和外部故障板级逻辑。
+6. `MODE1_INVERTER` 使用隔离限流直流源、阻性负载复测，实际母线应与 30～65 V 的 SET 一致；不要在实际仅 10～15 V 时让控制器按 30 V 以上母线调制。
+7. `MODE2_RECTIFIER` 使用隔离低压交流源及可吸能直流负载调试；先核对 `Iref` 与 `Vin` 同号，禁止直流侧回馈。
 8. 最后进行 `MODE0_FULL` 两级联调，并逐步升压、升载。
 
 禁止通过满母线硬短路验证保护，也不能依赖实验电源限流代替 MOSFET 的硬件过流保护。

@@ -3,6 +3,11 @@
 #include <math.h>
 #include <stddef.h>
 
+#define PROTECTION_INPUT_OC_CONFIRM_SAMPLES  (2U)
+#define PROTECTION_INPUT_OV_CONFIRM_SAMPLES  (2U)
+#define PROTECTION_OUTPUT_OV_CONFIRM_SAMPLES (2U)
+#define PROTECTION_MEASUREMENT_CONFIRM_SAMPLES (2U)
+
 static bool Protection_ConfigValid(const ProtectionConfig *cfg)
 {
     return (cfg != NULL)
@@ -51,13 +56,33 @@ uint32_t Protection_Evaluate(Protection *protection,
     {
         return PROTECTION_FAULT_CONTROL;
     }
-    if (!Protection_ConfigValid(cfg)
-        || !Protection_MeasurementFinite(measurement))
+    if (!Protection_ConfigValid(cfg))
     {
+        protection->measurement_invalid_count = 0U;
+        protection->input_oc_count = 0U;
+        protection->input_ov_count = 0U;
+        protection->output_ov_count = 0U;
         faults |= PROTECTION_FAULT_MEASUREMENT;
+    }
+    else if (!Protection_MeasurementFinite(measurement))
+    {
+        protection->input_oc_count = 0U;
+        protection->input_ov_count = 0U;
+        protection->output_ov_count = 0U;
+        if (protection->measurement_invalid_count
+            < PROTECTION_MEASUREMENT_CONFIRM_SAMPLES)
+        {
+            protection->measurement_invalid_count++;
+        }
+        if (protection->measurement_invalid_count
+            >= PROTECTION_MEASUREMENT_CONFIRM_SAMPLES)
+        {
+            faults |= PROTECTION_FAULT_MEASUREMENT;
+        }
     }
     else
     {
+        protection->measurement_invalid_count = 0U;
         /* 序号不变表示控制循环重复使用旧帧，连续达到阈值后报采样陈旧。 */
         if (!protection->sequence_seen)
         {
@@ -84,7 +109,20 @@ uint32_t Protection_Evaluate(Protection *protection,
         }
         if (fabsf(measurement->iin) > cfg->input_current_abs_max_a)
         {
-            faults |= PROTECTION_FAULT_INPUT_OVERCURRENT;
+            if (protection->input_oc_count
+                < PROTECTION_INPUT_OC_CONFIRM_SAMPLES)
+            {
+                protection->input_oc_count++;
+            }
+            if (protection->input_oc_count
+                >= PROTECTION_INPUT_OC_CONFIRM_SAMPLES)
+            {
+                faults |= PROTECTION_FAULT_INPUT_OVERCURRENT;
+            }
+        }
+        else
+        {
+            protection->input_oc_count = 0U;
         }
         if ((fabsf(measurement->ia) > cfg->phase_current_abs_max_a)
          || (fabsf(measurement->ib) > cfg->phase_current_abs_max_a)
@@ -94,7 +132,20 @@ uint32_t Protection_Evaluate(Protection *protection,
         }
         if (fabsf(measurement->vin) > cfg->input_voltage_abs_max_v)
         {
-            faults |= PROTECTION_FAULT_INPUT_OVERVOLTAGE;
+            if (protection->input_ov_count
+                < PROTECTION_INPUT_OV_CONFIRM_SAMPLES)
+            {
+                protection->input_ov_count++;
+            }
+            if (protection->input_ov_count
+                >= PROTECTION_INPUT_OV_CONFIRM_SAMPLES)
+            {
+                faults |= PROTECTION_FAULT_INPUT_OVERVOLTAGE;
+            }
+        }
+        else
+        {
+            protection->input_ov_count = 0U;
         }
         if (measurement->vdc > cfg->dc_voltage_max_v)
         {
@@ -109,7 +160,21 @@ uint32_t Protection_Evaluate(Protection *protection,
          || (fabsf(measurement->vb) > cfg->output_voltage_abs_max_v)
          || (fabsf(measurement->vc) > cfg->output_voltage_abs_max_v))
         {
-            faults |= PROTECTION_FAULT_OUTPUT_OVERVOLTAGE;
+            if (protection->output_ov_count
+                < PROTECTION_OUTPUT_OV_CONFIRM_SAMPLES)
+            {
+                protection->output_ov_count++;
+            }
+            if (protection->output_ov_count
+                >= PROTECTION_OUTPUT_OV_CONFIRM_SAMPLES)
+            {
+                faults |= PROTECTION_FAULT_OUTPUT_OVERVOLTAGE;
+            }
+        }
+        else
+        {
+            /* A normal frame breaks the consecutive overvoltage sequence. */
+            protection->output_ov_count = 0U;
         }
     }
 
@@ -146,5 +211,9 @@ bool Protection_ClearLatched(Protection *protection)
     }
 
     protection->latched_faults = PROTECTION_FAULT_NONE;
+    protection->measurement_invalid_count = 0U;
+    protection->input_oc_count = 0U;
+    protection->input_ov_count = 0U;
+    protection->output_ov_count = 0U;
     return true;
 }

@@ -17,18 +17,17 @@ Studio C/C++ 工具集。测试覆盖：
 - PI 抗饱和、Tustin QPR 谐振增益、100 Hz 陷波；
 - SVPWM 线电压关系、过调制缩放、整流全桥单极性 SPWM；
 - 逆变电压外环/电流内环级联；
-- 整流实测 `Vin/Vrms` 同相电流参考、1 kHz 慢环和 Vdc 软启动；
+- 整流 400 点真 RMS、`Vin/Vrms` 同相电流参考、1 kHz 慢环和 Vdc 软启动；
+- MODE2 单级、MODE0 连续 1000 拍母线确认及确认中断后重新计数；
 - 保护锁存和完整状态机；
-- `BoardPower_ConfigValid()==false` 时 RUN/PWM 的硬锁止。
+- 按模式配置、采样量程无效时 RUN/PWM 的硬锁止。
 
 ## 接入前必须完成
 
-`App/Src/app_config.c` 中的默认物理标定增益为零，且
-`config_valid=false`。实机接入时必须先确认采样增益、极性、保护阈值、
-桥臂极性和死区，再由板级适配同时覆盖 `BoardPower_GetConfig()` 与
-`BoardPower_ConfigValid()`。只改 `config_valid` 仍会因零增益校验而保持
-锁止。板级适配可覆盖弱符号 `BoardPower_GetConfig()`，但不能绕过
-`BoardPower_ConfigValid()` 的集中安全校验。
+当前配置使用已确认的同型采样模块标定，并由
+`BoardPower_ValidateModeConfig()` 同时检查偏置、增益、极性、控制限幅、
+软件保护阈值和可测量程。板级适配可覆盖弱符号
+`BoardPower_GetConfig()`，但不能绕过集中安全校验。
 
 双 ADC `CDR` 帧固定为四个 32 位字：每字低 16 位是 ADC1，高 16 位是
-ADC2；rank 依次为 `Iin/Vin`、`Ia/Ib`、`Vab/Vbc`、`Vdc/Vin诊断`。
+ADC2；rank 依次为 `Iin/Vin`、`Ib/Ia`、`Vab/Vbc`、`Vdc/Vin诊断`。

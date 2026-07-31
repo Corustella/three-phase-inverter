@@ -191,7 +191,13 @@ void MX_TIM8_Init(void)
   {
     Error_Handler();
   }
-  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  /*
+   * B_HI is wired to TIM8_CH1N and B_LI to TIM8_CH1.  PWM2 makes the
+   * complementary pin carry the same carrier phase that a normal PWM1
+   * high-side output would have.  Keep both output polarities HIGH so the
+   * dead-time interval remains an inactive-low interval at the gate inputs.
+   */
+  sConfigOC.OCMode = TIM_OCMODE_PWM2;
   sConfigOC.Pulse = 0;
   sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
   sConfigOC.OCNPolarity = TIM_OCNPOLARITY_HIGH;
@@ -202,13 +208,18 @@ void MX_TIM8_Init(void)
   {
     Error_Handler();
   }
+  /* A_HI/A_LI use the normal TIM8_CH2/CH2N routing. */
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
   if (HAL_TIM_PWM_ConfigChannel(&htim8, &sConfigOC, TIM_CHANNEL_2) != HAL_OK)
   {
     Error_Handler();
   }
-  /* CH4不输出到引脚，只在载波峰值前产生一次固定ADC触发。 */
+  /*
+   * CH4不输出到引脚，只产生ADC触发。提前752个TIM时钟触发，使前两级
+   * ADC转换结束后，rank 3的PC2/PC3采样窗口中心落在载波峰值。
+   */
   sConfigOC.OCMode = TIM_OCMODE_PWM2;
-  sConfigOC.Pulse = 4198;
+  sConfigOC.Pulse = 3447;
   if (HAL_TIM_PWM_ConfigChannel(&htim8, &sConfigOC, TIM_CHANNEL_4) != HAL_OK)
   {
     Error_Handler();
@@ -216,8 +227,8 @@ void MX_TIM8_Init(void)
   sBreakDeadTimeConfig.OffStateRunMode = TIM_OSSR_ENABLE;
   sBreakDeadTimeConfig.OffStateIDLEMode = TIM_OSSI_ENABLE;
   sBreakDeadTimeConfig.LockLevel = TIM_LOCKLEVEL_OFF;
-  /* 25 DTG约为149 ns，仅为无功率联调占位值，实测前配置锁禁止RUN。 */
-  sBreakDeadTimeConfig.DeadTime = 25;
+  /* TIM8=168 MHz、CKD=DIV1；DTG=0x94编码为168个tDTS，即1.000 us。 */
+  sBreakDeadTimeConfig.DeadTime = 148;
   sBreakDeadTimeConfig.BreakState = TIM_BREAK_ENABLE;
   sBreakDeadTimeConfig.BreakPolarity = TIM_BREAKPOLARITY_HIGH;
   sBreakDeadTimeConfig.AutomaticOutput = TIM_AUTOMATICOUTPUT_DISABLE;

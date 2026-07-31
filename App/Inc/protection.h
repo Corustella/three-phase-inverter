@@ -41,6 +41,10 @@ typedef struct
     uint32_t latched_faults;
     uint32_t last_sequence;
     uint16_t stale_count;
+    uint8_t measurement_invalid_count;
+    uint8_t input_oc_count;
+    uint8_t input_ov_count;
+    uint8_t output_ov_count;
     bool sequence_seen;
 } Protection;
 

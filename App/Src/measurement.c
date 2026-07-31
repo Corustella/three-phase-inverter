@@ -50,6 +50,15 @@ bool Measurement_InverterCalibrationValid(
         && ChannelCalibration_Valid(&cal->vbc);
 }
 
+bool Measurement_RectifierCalibrationValid(
+    const MeasurementCalibration *cal)
+{
+    return (cal != NULL)
+        && ChannelCalibration_Valid(&cal->iin)
+        && ChannelCalibration_Valid(&cal->vin)
+        && ChannelCalibration_Valid(&cal->vdc);
+}
+
 static void Measurement_UnpackPairs(const uint32_t pairs[4],
                                     uint32_t sequence,
                                     AdcRawFrame *raw)
@@ -87,6 +96,30 @@ bool Measurement_UnpackDualAdcPairs(const uint32_t pairs[4],
     raw.valid = vin_delta <= vin_tolerance_counts;
     *out = raw;
     return raw.valid;
+}
+
+bool Measurement_UnpackRectifierAdcPairs(const uint32_t pairs[4],
+                                         uint32_t sequence,
+                                         AdcRawFrame *out)
+{
+    AdcRawFrame raw = {0};
+
+    if ((pairs == NULL) || (out == NULL))
+    {
+        return false;
+    }
+
+    /*
+     * MODE2 uses PA5/Iin, the first PC5/Vin sample and PC4/Vdc.
+     * The repeated PC5 rank follows an unused, floating PC3 channel on
+     * the modular bench, so it is retained in the DMA frame but is not
+     * used as a validity gate. Physical range checks remain in the
+     * rectifier conversion and protection paths.
+     */
+    Measurement_UnpackPairs(pairs, sequence, &raw);
+    raw.valid = true;
+    *out = raw;
+    return true;
 }
 
 bool Measurement_UnpackInverterAdcPairs(const uint32_t pairs[4],
@@ -190,6 +223,36 @@ bool Measurement_ConvertInverter(const MeasurementCalibration *cal,
         m.vin = 0.0f;
         m.vdc = 0.0f;
         (void)Measurement_ReconstructThreePhase(&m, raw->sequence);
+    }
+
+    *out = m;
+    return m.valid;
+}
+
+bool Measurement_ConvertRectifier(const MeasurementCalibration *cal,
+                                  const AdcRawFrame *raw,
+                                  Measurements *out)
+{
+    Measurements m = {0};
+    bool ok;
+
+    if ((cal == NULL) || (raw == NULL) || (out == NULL) || !raw->valid)
+    {
+        if (out != NULL)
+        {
+            *out = m;
+        }
+        return false;
+    }
+
+    ok = ChannelCalibration_Apply(&cal->iin, raw->iin, &m.iin)
+      && ChannelCalibration_Apply(&cal->vin, raw->vin, &m.vin)
+      && ChannelCalibration_Apply(&cal->vdc, raw->vdc, &m.vdc);
+
+    if (ok)
+    {
+        m.sequence = raw->sequence;
+        m.valid = isfinite(m.iin) && isfinite(m.vin) && isfinite(m.vdc);
     }
 
     *out = m;

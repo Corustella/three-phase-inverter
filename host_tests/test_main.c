@@ -110,6 +110,92 @@ static bool Test_AdcRankMapping(void)
     pair[3] = ((uint32_t)212U << 16) | 707U;
     TEST_CHECK(!Measurement_UnpackDualAdcPairs(pair, 100U, 9U, &raw));
     TEST_CHECK(!raw.valid);
+
+    pair[1] = UINT32_MAX;
+    pair[2] = UINT32_MAX;
+    pair[3] = ((uint32_t)4095U << 16) | 707U;
+    TEST_CHECK(Measurement_UnpackRectifierAdcPairs(pair, 101U, &raw));
+    TEST_CHECK(raw.valid);
+    TEST_CHECK(raw.iin == 101U);
+    TEST_CHECK(raw.vin == 202U);
+    TEST_CHECK(raw.vdc == 707U);
+    TEST_CHECK(raw.vin_diag == 4095U);
+    TEST_CHECK(raw.sequence == 101U);
+    return true;
+}
+
+static bool Test_ModeSpecificAdcDiagnostics(void)
+{
+    const AppStatus *status;
+    uint32_t pair[4];
+
+    pair[0] = ((uint32_t)2100U << 16) | 2085U;
+    pair[1] = UINT32_MAX;
+    pair[2] = UINT32_MAX;
+    pair[3] = ((uint32_t)4095U << 16) | 1833U;
+
+    App_Init();
+    TEST_CHECK(App_RequestMode(MODE2_RECTIFIER));
+    TEST_CHECK(App_ApplyAdcPairs(pair, 201U));
+    App_FastStep20kHz();
+    status = App_GetStatus();
+    TEST_CHECK(status->mode == MODE2_RECTIFIER);
+    TEST_CHECK(status->iin_raw == 2085U);
+    TEST_CHECK(TEST_NEAR(status->iin_a,
+                         ((float)2085U
+                          - g_board_power_config.measurement.iin.offset_count)
+                         * g_board_power_config.measurement.iin.gain,
+                         1.0e-6f));
+    TEST_CHECK((status->faults
+                & PROTECTION_FAULT_MEASUREMENT) == 0U);
+
+    App_Init();
+    TEST_CHECK(App_RequestMode(MODE0_FULL));
+    TEST_CHECK(!App_ApplyAdcPairs(pair, 202U));
+    App_FastStep20kHz();
+    TEST_CHECK((App_GetStatus()->faults
+                & PROTECTION_FAULT_MEASUREMENT) != 0U);
+    TEST_CHECK(!App_GetStatus()->pwm_allowed);
+
+    App_Init();
+    TEST_CHECK(App_RequestMode(MODE2_RECTIFIER));
+    pair[0] = ((uint32_t)2100U << 16) | 0U;
+    TEST_CHECK(App_ApplyAdcPairs(pair, 203U));
+    App_FastStep20kHz();
+    TEST_CHECK((App_GetStatus()->faults
+                & PROTECTION_FAULT_MEASUREMENT) == 0U);
+    TEST_CHECK(App_ApplyAdcPairs(pair, 204U));
+    App_FastStep20kHz();
+    TEST_CHECK((App_GetStatus()->faults
+                & PROTECTION_FAULT_MEASUREMENT) != 0U);
+    TEST_CHECK(!App_GetStatus()->pwm_allowed);
+
+    App_Init();
+    TEST_CHECK(App_RequestMode(MODE2_RECTIFIER));
+    pair[0] = ((uint32_t)0U << 16) | 2085U;
+    TEST_CHECK(App_ApplyAdcPairs(pair, 205U));
+    App_FastStep20kHz();
+    TEST_CHECK((App_GetStatus()->faults
+                & PROTECTION_FAULT_MEASUREMENT) == 0U);
+    TEST_CHECK(App_ApplyAdcPairs(pair, 206U));
+    App_FastStep20kHz();
+    TEST_CHECK((App_GetStatus()->faults
+                & PROTECTION_FAULT_MEASUREMENT) != 0U);
+    TEST_CHECK(!App_GetStatus()->pwm_allowed);
+
+    App_Init();
+    TEST_CHECK(App_RequestMode(MODE2_RECTIFIER));
+    pair[0] = ((uint32_t)2100U << 16) | 2085U;
+    pair[3] = ((uint32_t)4095U << 16) | 4095U;
+    TEST_CHECK(App_ApplyAdcPairs(pair, 207U));
+    App_FastStep20kHz();
+    TEST_CHECK((App_GetStatus()->faults
+                & PROTECTION_FAULT_MEASUREMENT) == 0U);
+    TEST_CHECK(App_ApplyAdcPairs(pair, 208U));
+    App_FastStep20kHz();
+    TEST_CHECK((App_GetStatus()->faults
+                & PROTECTION_FAULT_MEASUREMENT) != 0U);
+    TEST_CHECK(!App_GetStatus()->pwm_allowed);
     return true;
 }
 
@@ -152,6 +238,42 @@ static bool Test_InverterMeasurementPath(void)
     cal.vbc.gain = 0.0f;
     TEST_CHECK(!Measurement_InverterCalibrationValid(&cal));
     TEST_CHECK(!Measurement_ConvertInverter(&cal, &raw, &m));
+    return true;
+}
+
+static bool Test_RectifierMeasurementPath(void)
+{
+    MeasurementCalibration cal = {0};
+    AdcRawFrame raw = {0};
+    Measurements m;
+
+    cal.iin = Test_Cal(2000.0f, 0.01f);
+    cal.vin = Test_Cal(2000.0f, 0.1f);
+    cal.vdc = Test_Cal(0.0f, 0.1f);
+    raw.iin = 2100U;
+    raw.vin = 2150U;
+    raw.vdc = 600U;
+    raw.ia = UINT16_MAX;
+    raw.ib = UINT16_MAX;
+    raw.vab = UINT16_MAX;
+    raw.vbc = UINT16_MAX;
+    raw.sequence = 102U;
+    raw.valid = true;
+
+    TEST_CHECK(!Measurement_CalibrationValid(&cal));
+    TEST_CHECK(Measurement_RectifierCalibrationValid(&cal));
+    TEST_CHECK(Measurement_ConvertRectifier(&cal, &raw, &m));
+    TEST_CHECK(TEST_NEAR(m.iin, 1.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.vin, 15.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.vdc, 60.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.ia, 0.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.vab, 0.0f, 1.0e-6f));
+    TEST_CHECK(m.sequence == 102U);
+    TEST_CHECK(m.valid);
+
+    cal.vdc.gain = 0.0f;
+    TEST_CHECK(!Measurement_RectifierCalibrationValid(&cal));
+    TEST_CHECK(!Measurement_ConvertRectifier(&cal, &raw, &m));
     return true;
 }
 
@@ -528,7 +650,7 @@ static RectifierControlConfig Test_RectifierConfig(void)
     cfg.rms_filter_time_constant_s = 0.02f;
     cfg.input_voltage_rms_min_v = 1.0f;
     cfg.dc_voltage_max_v = 200.0f;
-    cfg.dc_reference_slew_v_per_s = 200.0f;
+    cfg.dc_reference_slew_v_per_s = 2000.0f;
     cfg.dc_ready_tolerance_v = 2.0f;
     cfg.dc_ready_confirm_samples = 5U;
     cfg.current_rms_max_a = 10.0f;
@@ -557,6 +679,7 @@ static bool Test_RectifierControl(void)
     Measurements m = {0};
     unsigned int i;
     float time;
+    bool saw_positive_power = false;
 
     m.valid = true;
     m.vdc = 50.0f;
@@ -564,28 +687,90 @@ static bool Test_RectifierControl(void)
     RectifierControl_SetDcReference(&control, 150.0f);
 
     /* 先在PWM关闭状态建立输入RMS估计。 */
-    for (i = 0U; i < 4000U; i++)
+    for (i = 0U; i < RECTIFIER_VIN_RMS_WINDOW_SAMPLES - 1U; i++)
     {
         time = cfg.sample_time_s * (float)i;
         m.vin = 100.0f * 1.41421356237f
               * cosf(2.0f * APP_PI_F * 50.0f * time);
         TEST_CHECK(RectifierControl_Step(&control, &m, false, &out));
+        TEST_CHECK(!control.vin_rms_valid);
+        TEST_CHECK(!out.input_rms_valid);
     }
-    TEST_CHECK(TEST_NEAR(control.vin_rms_v, 100.0f, 3.0f));
+    i = RECTIFIER_VIN_RMS_WINDOW_SAMPLES - 1U;
+    time = cfg.sample_time_s * (float)i;
+    m.vin = 100.0f * 1.41421356237f
+          * cosf(2.0f * APP_PI_F * 50.0f * time);
+    TEST_CHECK(RectifierControl_Step(&control, &m, false, &out));
+    TEST_CHECK(control.vin_rms_valid);
+    TEST_CHECK(out.input_rms_valid);
+    TEST_CHECK(TEST_NEAR(control.vin_rms_v, 100.0f, 0.05f));
 
     for (i = 0U; i < 1000U; i++)
     {
-        time = cfg.sample_time_s * (float)(4000U + i);
+        time = cfg.sample_time_s
+             * (float)(RECTIFIER_VIN_RMS_WINDOW_SAMPLES + i);
         m.vin = 100.0f * 1.41421356237f
               * cosf(2.0f * APP_PI_F * 50.0f * time);
         TEST_CHECK(RectifierControl_Step(&control, &m, true, &out));
         TEST_CHECK((out.current_reference * m.vin) >= -1.0e-4f);
+        if ((out.current_reference * m.vin) > 1.0e-3f)
+        {
+            saw_positive_power = true;
+        }
     }
 
-    /* 200 V/s软启动从0 V参考起步，50 ms后约为10 V。 */
-    TEST_CHECK(TEST_NEAR(out.dc_voltage_reference, 10.0f, 0.2f));
-    TEST_CHECK(out.input_voltage_rms > 90.0f);
+    /* Accelerated test slew: 2000 V/s reaches 100 V after 50 ms. */
+    TEST_CHECK(TEST_NEAR(out.dc_voltage_reference, 100.0f, 0.2f));
+    TEST_CHECK(TEST_NEAR(out.input_voltage_rms, 100.0f, 0.05f));
+    TEST_CHECK(out.input_rms_valid);
+    TEST_CHECK(saw_positive_power);
     TEST_CHECK(out.pwm.valid);
+    m.valid = false;
+    TEST_CHECK(!RectifierControl_Step(&control, &m, true, &out));
+    TEST_CHECK(!control.vin_rms_valid);
+    return true;
+}
+
+static bool Test_ProductionRectifierParameters(void)
+{
+    const RectifierControlConfig *cfg = &g_board_power_config.rectifier;
+
+    TEST_CHECK(TEST_NEAR(cfg->sample_time_s, 50.0e-6f, 1.0e-9f));
+    TEST_CHECK(TEST_NEAR(cfg->line_frequency_hz, 50.0f, 1.0e-6f));
+    TEST_CHECK(cfg->outer_loop_divider == 20U);
+    TEST_CHECK(TEST_NEAR(
+        cfg->sample_time_s * cfg->line_frequency_hz
+            * (float)RECTIFIER_VIN_RMS_WINDOW_SAMPLES,
+        1.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(cfg->dc_pi_kp, 1.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(cfg->dc_pi_ki, 1.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(cfg->current_rms_max_a, 3.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        g_board_power_config.protection.input_current_abs_max_a,
+        5.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        g_board_power_config.protection.input_voltage_abs_max_v,
+        65.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        g_board_power_config.protection.dc_voltage_max_v,
+        66.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        cfg->dc_reference_slew_v_per_s, 60.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(cfg->current_qpr_kp, 5.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(cfg->current_qpr_kr, 60.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        cfg->current_qpr_bandwidth_rad_s, 5.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        cfg->inductor_voltage_limit_v, 1200.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(cfg->notch_zero_damping, 0.0f, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(
+        cfg->notch_pole_damping,
+        50.0f / (4.0f * APP_PI_F * 100.0f), 1.0e-7f));
+    TEST_CHECK(cfg->current_reference_sign > 0.0f);
+    TEST_CHECK(TEST_NEAR(cfg->bridge_polarity, 1.0f, 1.0e-7f));
+    TEST_CHECK(cfg->dc_ready_confirm_samples == 1000U);
+    TEST_CHECK(TEST_NEAR(cfg->duty_min, 0.02f, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(cfg->duty_max, 0.98f, 1.0e-7f));
     return true;
 }
 
@@ -612,9 +797,45 @@ static bool Test_Protection(void)
     m.vdc = 50.0f;
     m.sequence = 1U;
     Protection_Init(&protection);
+
+    /* One invalid conversion stops PWM through measurement_valid, but only
+     * two consecutive invalid frames latch ADC INVALID. */
+    m.valid = false;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_MEASUREMENT) == 0UL);
+    TEST_CHECK(protection.measurement_invalid_count == 1U);
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_MEASUREMENT) != 0UL);
+    m.valid = true;
+    m.sequence++;
     TEST_CHECK(Protection_Evaluate(&protection, &cfg, &m,
                                    true, false, false) == 0UL);
+    TEST_CHECK(protection.measurement_invalid_count == 0U);
+    TEST_CHECK(Protection_ClearLatched(&protection));
+
+    TEST_CHECK(Protection_Evaluate(&protection, &cfg, &m,
+                                   true, false, false) == 0UL);
+    /* One isolated input-current spike must not latch a fault. */
     m.iin = 11.0f;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_INPUT_OVERCURRENT) == 0UL);
+    TEST_CHECK(protection.input_oc_count == 1U);
+    m.iin = 0.0f;
+    m.sequence++;
+    TEST_CHECK(Protection_Evaluate(&protection, &cfg, &m,
+                                   true, false, false) == 0UL);
+    TEST_CHECK(protection.input_oc_count == 0U);
+
+    /* Two consecutive input-current excursions must latch the fault. */
+    m.iin = 11.0f;
+    m.sequence++;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_INPUT_OVERCURRENT) == 0UL);
+    m.sequence++;
     TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
                                     true, false, false)
                 & PROTECTION_FAULT_INPUT_OVERCURRENT) != 0UL);
@@ -625,6 +846,64 @@ static bool Test_Protection(void)
                                    true, false, false) == 0UL);
     TEST_CHECK(Protection_ClearLatched(&protection));
     TEST_CHECK(protection.latched_faults == 0UL);
+
+    /* One isolated input-voltage spike must not latch a fault. */
+    m.vin = 301.0f;
+    m.sequence++;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_INPUT_OVERVOLTAGE) == 0UL);
+    TEST_CHECK(protection.input_ov_count == 1U);
+    m.vin = 0.0f;
+    m.sequence++;
+    TEST_CHECK(Protection_Evaluate(&protection, &cfg, &m,
+                                   true, false, false) == 0UL);
+    TEST_CHECK(protection.input_ov_count == 0U);
+
+    /* Two consecutive input-voltage excursions must latch the fault. */
+    m.vin = 301.0f;
+    m.sequence++;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_INPUT_OVERVOLTAGE) == 0UL);
+    m.sequence++;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_INPUT_OVERVOLTAGE) != 0UL);
+    m.vin = 0.0f;
+    m.sequence++;
+    TEST_CHECK(Protection_Evaluate(&protection, &cfg, &m,
+                                   true, false, false) == 0UL);
+    TEST_CHECK(Protection_ClearLatched(&protection));
+
+    /* One isolated output-voltage excursion must not latch a fault. */
+    m.va = 101.0f;
+    m.sequence++;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_OUTPUT_OVERVOLTAGE) == 0UL);
+    TEST_CHECK(protection.output_ov_count == 1U);
+    m.va = 0.0f;
+    m.sequence++;
+    TEST_CHECK(Protection_Evaluate(&protection, &cfg, &m,
+                                   true, false, false) == 0UL);
+    TEST_CHECK(protection.output_ov_count == 0U);
+
+    /* Two consecutive excursions must retain the original protection. */
+    m.va = 101.0f;
+    m.sequence++;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_OUTPUT_OVERVOLTAGE) == 0UL);
+    m.sequence++;
+    TEST_CHECK((Protection_Evaluate(&protection, &cfg, &m,
+                                    true, false, false)
+                & PROTECTION_FAULT_OUTPUT_OVERVOLTAGE) != 0UL);
+    m.va = 0.0f;
+    m.sequence++;
+    TEST_CHECK(Protection_Evaluate(&protection, &cfg, &m,
+                                   true, false, false) == 0UL);
+    TEST_CHECK(Protection_ClearLatched(&protection));
 
     (void)Protection_Evaluate(&protection, &cfg, &m,
                               true, false, false);
@@ -669,6 +948,29 @@ static bool Test_PowerState(void)
     in.reset_fault_request = true;
     PowerState_Step(&machine, &cfg, &in);
     TEST_CHECK(machine.state == DISCHARGE);
+
+    /* A passively charged bus must not block an explicit safe restart. */
+    in.reset_fault_request = false;
+    in.stop_request = false;
+    in.start_request = true;
+    in.discharge_done = false;
+    in.precharge_done = false;
+    PowerState_Step(&machine, &cfg, &in);
+    TEST_CHECK(machine.state == DISCHARGE);
+    in.precharge_done = true;
+    in.phase_ready = false;
+    PowerState_Step(&machine, &cfg, &in);
+    TEST_CHECK(machine.state == DISCHARGE);
+    in.phase_ready = true;
+    PowerState_Step(&machine, &cfg, &in);
+    TEST_CHECK(machine.state == SELF_TEST);
+    TEST_CHECK(!machine.pwm_allowed);
+
+    /* With no restart request, the original confirmed discharge remains. */
+    in.start_request = false;
+    in.stop_request = true;
+    PowerState_Step(&machine, &cfg, &in);
+    TEST_CHECK(machine.state == DISCHARGE);
     in.discharge_done = true;
     PowerState_Step(&machine, &cfg, &in);
     PowerState_Step(&machine, &cfg, &in);
@@ -676,12 +978,13 @@ static bool Test_PowerState(void)
     return true;
 }
 
-static control_config_t Test_ValidBoardConfig(void)
+static control_config_t Test_ValidInverterBoardConfig(void)
 {
     control_config_t cfg = g_board_power_config;
 
     cfg.config_valid = true;
     cfg.adc_calibrated = true;
+    cfg.rectifier_adc_calibrated = false;
     cfg.gate_driver_pins_valid = true;
     cfg.power_stage_valid = true;
     cfg.deadtime_valid = true;
@@ -696,9 +999,70 @@ static control_config_t Test_ValidBoardConfig(void)
     return cfg;
 }
 
+static control_config_t Test_ValidFullBoardConfig(void)
+{
+    control_config_t cfg = g_board_power_config;
+
+    cfg.config_valid = true;
+    cfg.adc_calibrated = true;
+    cfg.rectifier_adc_calibrated = true;
+    cfg.gate_driver_pins_valid = true;
+    cfg.power_stage_valid = true;
+    cfg.deadtime_valid = true;
+    cfg.protection_thresholds_valid = true;
+    cfg.measurement.iin = Test_Cal(2048.0f, 0.01f);
+    cfg.measurement.vin = Test_Cal(2048.0f, 0.1f);
+    cfg.measurement.ia = Test_Cal(2048.0f, 0.01f);
+    cfg.measurement.ib = Test_Cal(2048.0f, 0.01f);
+    cfg.measurement.vab = Test_Cal(2048.0f, 0.1f);
+    cfg.measurement.vbc = Test_Cal(2048.0f, 0.1f);
+    cfg.measurement.vdc = Test_Cal(0.0f, 0.1f);
+    return cfg;
+}
+
+static uint16_t Test_RawFromPhysical(const ChannelCalibration *cal,
+                                     float value)
+{
+    float counts = cal->offset_count + value / cal->gain;
+
+    if (counts <= 0.0f)
+    {
+        return 0U;
+    }
+    if (counts >= 65535.0f)
+    {
+        return UINT16_MAX;
+    }
+    return (uint16_t)(counts + 0.5f);
+}
+
+static void Test_SetFullRawFrame(const control_config_t *cfg,
+                                 AdcRawFrame *raw,
+                                 uint32_t sequence,
+                                 float vin_rms,
+                                 float vdc)
+{
+    float time = cfg->rectifier.sample_time_s * (float)(sequence - 1U);
+    float vin = 1.41421356237f * vin_rms
+              * cosf(2.0f * APP_PI_F
+                     * cfg->rectifier.line_frequency_hz * time);
+
+    *raw = (AdcRawFrame){0};
+    raw->iin = Test_RawFromPhysical(&cfg->measurement.iin, 0.0f);
+    raw->vin = Test_RawFromPhysical(&cfg->measurement.vin, vin);
+    raw->ia = Test_RawFromPhysical(&cfg->measurement.ia, 0.0f);
+    raw->ib = Test_RawFromPhysical(&cfg->measurement.ib, 0.0f);
+    raw->vab = Test_RawFromPhysical(&cfg->measurement.vab, 0.0f);
+    raw->vbc = Test_RawFromPhysical(&cfg->measurement.vbc, 0.0f);
+    raw->vdc = Test_RawFromPhysical(&cfg->measurement.vdc, vdc);
+    raw->vin_diag = raw->vin;
+    raw->sequence = sequence;
+    raw->valid = true;
+}
+
 static bool Test_InverterOnlyAppFlow(void)
 {
-    control_config_t cfg = Test_ValidBoardConfig();
+    control_config_t cfg = Test_ValidInverterBoardConfig();
     AppControl app;
     AppCommand command = {0};
     AppOutput out;
@@ -716,12 +1080,14 @@ static bool Test_InverterOnlyAppFlow(void)
 
     TEST_CHECK(AppControl_Init(&app));
     app.cfg = &cfg;
-    TEST_CHECK(app.mode == MODE2_INVERTER);
+    TEST_CHECK(AppControl_SetMode(&app, MODE1_INVERTER));
+    TEST_CHECK(app.mode == MODE1_INVERTER);
     TEST_CHECK(app.inverter_run_mode == INVERTER_CLOSED_LOOP);
-    TEST_CHECK(!app.rectifier.initialized);
+    TEST_CHECK(app.rectifier.initialized);
     TEST_CHECK(!AppControl_SetMode(&app, MODE0_FULL));
-    TEST_CHECK(!AppControl_SetMode(&app, MODE1_RECTIFIER));
-    TEST_CHECK(AppControl_SetMode(&app, MODE2_INVERTER));
+    TEST_CHECK(!AppControl_SetMode(&app, MODE2_RECTIFIER));
+    TEST_CHECK(AppControl_SetMode(&app, MODE1_INVERTER));
+    TEST_CHECK(!AppControl_SetMode(&app, (app_mode_t)3));
     TEST_CHECK(AppControl_SetInverterRunMode(
         &app, INVERTER_OPEN_LOOP));
     TEST_CHECK(app.inverter_run_mode == INVERTER_OPEN_LOOP);
@@ -800,9 +1166,221 @@ static bool Test_InverterOnlyAppFlow(void)
     return true;
 }
 
+static bool Test_RectifierOnlyAppFlow(void)
+{
+    control_config_t cfg = Test_ValidFullBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw;
+    uint32_t i;
+
+    cfg.state.self_test_confirm_samples = 1U;
+    cfg.state.ready_confirm_samples = 1U;
+    cfg.state.discharge_confirm_samples = 1U;
+    cfg.rectifier.dc_reference_slew_v_per_s = 1200000.0f;
+
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(RectifierControl_Init(&app.rectifier, &cfg.rectifier));
+    TEST_CHECK(AppControl_SetMode(&app, MODE2_RECTIFIER));
+
+    command.enable = true;
+    command.dc_voltage_ref = 60.0f;
+    for (i = 1U; i <= 520U; i++)
+    {
+        Test_SetFullRawFrame(&cfg, &raw, i, 36.0f, 19.3f);
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+        TEST_CHECK(!out.inverter.enabled);
+        TEST_CHECK(app.rectifier.current_rms_a >= -1.0e-6f);
+    }
+
+    TEST_CHECK(app.rectifier.vin_rms_valid);
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK(out.pwm_allowed);
+    TEST_CHECK(out.rectifier.enabled);
+    TEST_CHECK(!out.inverter.enabled);
+    TEST_CHECK(TEST_NEAR(out.measurement.vdc, 19.3f, 0.11f));
+    TEST_CHECK((out.faults & PROTECTION_FAULT_DC_UNDERVOLTAGE) == 0U);
+
+    command.external_fault = true;
+    Test_SetFullRawFrame(&cfg, &raw, ++i, 36.0f, 19.3f);
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state == FAULT_LATCH);
+    TEST_CHECK(!out.pwm_allowed);
+    TEST_CHECK(!out.rectifier.enabled);
+    TEST_CHECK(!out.inverter.enabled);
+
+    command.external_fault = false;
+    command.reset_fault = true;
+    command.enable = false;
+    Test_SetFullRawFrame(&cfg, &raw, ++i, 36.0f, 19.3f);
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state == DISCHARGE);
+
+    command.reset_fault = false;
+    command.enable = true;
+    for (uint32_t restart = 0U; restart < 250U; restart++)
+    {
+        Test_SetFullRawFrame(&cfg, &raw, ++i, 36.0f, 19.3f);
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+        if (out.rectifier.enabled)
+        {
+            break;
+        }
+    }
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK(out.pwm_allowed);
+    TEST_CHECK(out.rectifier.enabled);
+    TEST_CHECK((out.faults & PROTECTION_FAULT_DC_UNDERVOLTAGE) == 0U);
+    return true;
+}
+
+static bool Test_RectifierZeroCrossStart(void)
+{
+    control_config_t cfg = Test_ValidFullBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw;
+    uint32_t i;
+
+    cfg.state.self_test_confirm_samples = 1U;
+    cfg.state.ready_confirm_samples = 1U;
+    cfg.state.discharge_confirm_samples = 1U;
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(RectifierControl_Init(&app.rectifier, &cfg.rectifier));
+    TEST_CHECK(AppControl_SetMode(&app, MODE2_RECTIFIER));
+
+    command.dc_voltage_ref = 60.0f;
+    for (i = 1U; i <= RECTIFIER_VIN_RMS_WINDOW_SAMPLES; i++)
+    {
+        Test_SetFullRawFrame(&cfg, &raw, i, 36.0f, 19.3f);
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    }
+    TEST_CHECK(app.rectifier.vin_rms_valid);
+
+    command.enable = true;
+    for (i++; i <= RECTIFIER_VIN_RMS_WINDOW_SAMPLES + 6U; i++)
+    {
+        Test_SetFullRawFrame(&cfg, &raw, i, 36.0f, 19.3f);
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+        TEST_CHECK(!out.rectifier.enabled);
+    }
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK(!app.rectifier_start_ready);
+
+    raw.vin = Test_RawFromPhysical(&cfg.measurement.vin, 0.0f);
+    raw.iin = Test_RawFromPhysical(&cfg.measurement.iin, 0.0f);
+    raw.sequence = i++;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(!out.rectifier.enabled);
+    TEST_CHECK(app.rectifier_start_count == 1U);
+
+    raw.sequence = i;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(app.rectifier_start_ready);
+    TEST_CHECK(out.rectifier.enabled);
+    TEST_CHECK(out.pwm_allowed);
+
+    command.enable = false;
+    raw.sequence++;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(!app.rectifier_start_ready);
+    TEST_CHECK(app.rectifier_start_count == 0U);
+    TEST_CHECK(!out.rectifier.enabled);
+    return true;
+}
+
+static bool Test_FullStageAppFlow(void)
+{
+    control_config_t cfg = Test_ValidFullBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw;
+    uint32_t i;
+    uint32_t rectifier_only_samples = 0U;
+    bool saw_rectifier = false;
+    bool saw_both_stages = false;
+    bool forced_counter_reset = false;
+
+    cfg.state.self_test_confirm_samples = 1U;
+    cfg.state.ready_confirm_samples = 1U;
+    cfg.state.discharge_confirm_samples = 1U;
+    cfg.rectifier.dc_reference_slew_v_per_s = 1200000.0f;
+    cfg.rectifier.dc_ready_confirm_samples = 1000U;
+
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE0_FULL));
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(RectifierControl_Init(&app.rectifier, &cfg.rectifier));
+    TEST_CHECK(AppControl_SetMode(&app, MODE0_FULL));
+
+    command.enable = true;
+    command.dc_voltage_ref = 60.0f;
+    for (i = 1U; i <= 6000U; i++)
+    {
+        bool force_tolerance_drop =
+            !forced_counter_reset
+            && (app.mode0_dc_ready_count
+                == cfg.rectifier.dc_ready_confirm_samples - 1U);
+
+        if (force_tolerance_drop)
+        {
+            RectifierControl_SetDcReference(&app.rectifier, 50.0f);
+        }
+        Test_SetFullRawFrame(&cfg, &raw, i, 36.0f, 60.0f);
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+        if (force_tolerance_drop)
+        {
+            TEST_CHECK(app.mode0_dc_ready_count == 0U);
+            TEST_CHECK(!out.inverter.enabled);
+            RectifierControl_SetDcReference(&app.rectifier, 60.0f);
+            forced_counter_reset = true;
+        }
+        if (out.rectifier.enabled)
+        {
+            saw_rectifier = true;
+        }
+        if (out.inverter.enabled)
+        {
+            TEST_CHECK(out.rectifier.enabled);
+            saw_both_stages = true;
+            break;
+        }
+        if (out.rectifier.enabled)
+        {
+            rectifier_only_samples++;
+        }
+    }
+
+    TEST_CHECK(saw_rectifier);
+    TEST_CHECK(saw_both_stages);
+    TEST_CHECK(forced_counter_reset);
+    TEST_CHECK(rectifier_only_samples >= cfg.rectifier.dc_ready_confirm_samples
+                                      - 1U);
+    TEST_CHECK(app.mode0_inverter_ready);
+    TEST_CHECK(app.rectifier_dc_ready);
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK(out.pwm_allowed);
+
+    command.external_fault = true;
+    Test_SetFullRawFrame(&cfg, &raw, ++i, 36.0f, 60.0f);
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state == FAULT_LATCH);
+    TEST_CHECK(!out.pwm_allowed);
+    TEST_CHECK(!out.rectifier.enabled);
+    TEST_CHECK(!out.inverter.enabled);
+    return true;
+}
+
 static bool Test_OpenLoopProtection(void)
 {
-    control_config_t cfg = Test_ValidBoardConfig();
+    control_config_t cfg = Test_ValidInverterBoardConfig();
     AppControl app;
     AppCommand command = {0};
     AppOutput out;
@@ -819,6 +1397,7 @@ static bool Test_OpenLoopProtection(void)
 
     TEST_CHECK(AppControl_Init(&app));
     app.cfg = &cfg;
+    TEST_CHECK(AppControl_SetMode(&app, MODE1_INVERTER));
     TEST_CHECK(AppControl_SetInverterRunMode(
         &app, INVERTER_OPEN_LOOP));
 
@@ -848,6 +1427,7 @@ static bool Test_OpenLoopProtection(void)
     TEST_CHECK(!out.pwm_allowed);
     TEST_CHECK(!out.inverter.enabled);
     TEST_CHECK((out.faults & PROTECTION_FAULT_PHASE_OVERCURRENT) != 0U);
+    TEST_CHECK(!app.fault_snapshot.valid);
     TEST_CHECK(AppControl_SetInverterRunMode(
         &app, INVERTER_CLOSED_LOOP));
     TEST_CHECK(app.inverter_run_mode == INVERTER_CLOSED_LOOP);
@@ -859,11 +1439,36 @@ static bool Test_OpenLoopProtection(void)
 
 static bool Test_BoardConfigGates(void)
 {
-    control_config_t cfg = Test_ValidBoardConfig();
+    control_config_t cfg = Test_ValidFullBoardConfig();
 
     TEST_CHECK(BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE0_FULL));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, (app_mode_t)3));
+
+    cfg.rectifier_adc_calibrated = false;
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+
+    cfg = Test_ValidFullBoardConfig();
+    cfg.measurement.iin = Test_Cal(2048.0f, 0.001f);
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+
+    cfg = Test_ValidFullBoardConfig();
+    cfg.rectifier.current_rms_max_a = 4.0f;
+    cfg.protection.input_current_abs_max_a = 4.5f;
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+
+    cfg = Test_ValidFullBoardConfig();
     cfg.dc_voltage_ref = 29.0f;
     TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
     cfg.dc_voltage_ref = 65.0f;
     cfg.output_line_voltage_rms =
         65.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO;
@@ -876,13 +1481,25 @@ static bool Test_BoardConfigGates(void)
     cfg.output_line_voltage_rms =
         APP_INVERTER_DC_VOLTAGE_DEFAULT_V
         * APP_INVERTER_OUTPUT_LINE_RMS_RATIO;
+
     cfg.rectifier.sample_time_s = 0.0f;
-    cfg.rectifier.dc_pi_kp = 0.0f;
-    cfg.rectifier.current_qpr_kp = 0.0f;
-    TEST_CHECK(BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+
+    cfg = Test_ValidFullBoardConfig();
     cfg.measurement.ia.gain = 0.0f;
     TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
-    cfg.measurement.ia.gain = 1.0f;
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+
+    cfg = Test_ValidFullBoardConfig();
+    cfg.measurement.iin.gain = 0.0f;
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+
+    cfg = Test_ValidFullBoardConfig();
     cfg.adc_calibrated = false;
     TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
     cfg.adc_calibrated = true;
@@ -901,6 +1518,66 @@ static bool Test_BoardConfigGates(void)
     cfg.inverter.current_qpr_kp = 0.0f;
     cfg.inverter.current_qpr_kr = 0.0f;
     TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+
+    cfg = Test_ValidFullBoardConfig();
+    cfg.rectifier.current_qpr_kp = 0.0f;
+    cfg.rectifier.current_qpr_kr = 0.0f;
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    TEST_CHECK(BoardPower_ValidateModeConfig(&cfg, MODE1_INVERTER));
+    TEST_CHECK(!BoardPower_ValidateModeConfig(&cfg, MODE2_RECTIFIER));
+    return true;
+}
+
+static bool Test_ModeValidationCache(void)
+{
+    control_config_t cfg = Test_ValidInverterBoardConfig();
+    control_config_t invalid_cfg;
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw = {0};
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(AppControl_SetMode(&app, MODE1_INVERTER));
+    TEST_CHECK(app.board_config_valid);
+    TEST_CHECK(app.validated_cfg == &cfg);
+    TEST_CHECK(app.validated_mode == MODE1_INVERTER);
+
+    invalid_cfg = cfg;
+    invalid_cfg.measurement.ia.gain = 0.0f;
+    app.cfg = &invalid_cfg;
+    raw.ia = 2048U;
+    raw.ib = 2048U;
+    raw.vab = 2048U;
+    raw.vbc = 2048U;
+    raw.sequence = 1U;
+    raw.valid = true;
+    command.enable = true;
+    command.dc_voltage_ref = 30.0f;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(!out.board_config_valid);
+    TEST_CHECK(out.state == OFF);
+    TEST_CHECK(!out.pwm_allowed);
+    TEST_CHECK(!out.inverter.enabled);
+    TEST_CHECK(!out.rectifier.enabled);
+
+    app.cfg = &cfg;
+    TEST_CHECK(!AppControl_SetMode(&app, MODE0_FULL));
+    TEST_CHECK(app.mode == MODE1_INVERTER);
+    TEST_CHECK(app.board_config_valid);
+    TEST_CHECK(app.validated_cfg == &cfg);
+    TEST_CHECK(app.validated_mode == MODE1_INVERTER);
+
+    app.mode = (app_mode_t)3;
+    raw.sequence++;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(!out.board_config_valid);
+    TEST_CHECK(!out.pwm_allowed);
+    TEST_CHECK(!out.inverter.enabled);
+    TEST_CHECK(!out.rectifier.enabled);
     return true;
 }
 
@@ -915,17 +1592,26 @@ static bool Test_PublicApiAndVdcSetting(void)
     status = App_GetStatus();
     TEST_CHECK(status != NULL);
     TEST_CHECK(BoardPower_ConfigValid());
+    TEST_CHECK(BoardPower_ValidateModeConfig(
+        &g_board_power_config, MODE1_INVERTER));
+    TEST_CHECK(BoardPower_ValidateModeConfig(
+        &g_board_power_config, MODE2_RECTIFIER));
     TEST_CHECK(status->state == OFF);
     TEST_CHECK(status->board_config_valid);
-    TEST_CHECK(status->mode == MODE2_INVERTER);
+    TEST_CHECK(status->mode == MODE1_INVERTER);
     TEST_CHECK(status->inverter_run_mode == INVERTER_CLOSED_LOOP);
     TEST_CHECK(TEST_NEAR(status->output_line_voltage_reference_v,
                          32.0f, 1.0e-5f));
     TEST_CHECK(TEST_NEAR(status->dc_voltage_reference_v,
                          60.0f, 1.0e-5f));
-    TEST_CHECK(!App_RequestMode(MODE0_FULL));
-    TEST_CHECK(!App_RequestMode(MODE1_RECTIFIER));
-    TEST_CHECK(App_RequestMode(MODE2_INVERTER));
+    TEST_CHECK(App_RequestMode(MODE0_FULL));
+    TEST_CHECK(App_GetStatus()->mode == MODE0_FULL);
+    TEST_CHECK(App_RequestMode(MODE2_RECTIFIER));
+    TEST_CHECK(App_GetStatus()->mode == MODE2_RECTIFIER);
+    TEST_CHECK(!App_SetOutputFrequency(30U));
+    TEST_CHECK(App_RequestMode(MODE1_INVERTER));
+    TEST_CHECK(App_GetStatus()->mode == MODE1_INVERTER);
+    TEST_CHECK(!App_RequestMode((app_mode_t)3));
     TEST_CHECK(App_SetInverterRunMode(INVERTER_OPEN_LOOP));
     TEST_CHECK(App_GetStatus()->inverter_run_mode
                == INVERTER_OPEN_LOOP);
@@ -957,6 +1643,11 @@ static bool Test_PublicApiAndVdcSetting(void)
     TEST_CHECK(App_ApplyAdcPairs(pair, 2U));
     TEST_CHECK(App_SetInverterRunMode(INVERTER_OPEN_LOOP));
     App_RequestStart();
+    TEST_CHECK(!App_RequestMode(MODE2_RECTIFIER));
+    TEST_CHECK(!App_SetOutputFrequency(60U));
+    TEST_CHECK(App_GetStatus()->mode == MODE1_INVERTER);
+    TEST_CHECK(TEST_NEAR(App_GetStatus()->output_frequency_hz,
+                         30.0f, 1.0e-6f));
     TEST_CHECK(!App_SetInverterRunMode(INVERTER_CLOSED_LOOP));
     TEST_CHECK(!App_SetDcVoltageReference(31.0f));
     for (i = 3U; i <= 50U; i++)
@@ -1001,6 +1692,357 @@ static bool Test_PublicApiAndVdcSetting(void)
     return true;
 }
 
+static bool Test_OutputOvSnapshot(void)
+{
+    const AppStatus *status;
+    uint32_t pair[4];
+
+    App_Init();
+    pair[0] = ((uint32_t)2048U << 16) | 2048U;
+    /* PC0=Ib and PC1=Ia remain near their calibrated offsets. */
+    pair[1] = ((uint32_t)2085U << 16) | 2085U;
+    /*
+     * PC2=Uab is deliberately high while PC3=Ubc stays near zero.
+     * The reconstructed Va exceeds the 32 V instantaneous limit.
+     */
+    pair[2] = ((uint32_t)2110U << 16) | 3500U;
+    pair[3] = 0UL;
+    TEST_CHECK(App_ApplyAdcPairs(pair, 7001U));
+    App_FastStep20kHz();
+
+    status = App_GetStatus();
+    TEST_CHECK(status->state != FAULT_LATCH);
+    TEST_CHECK((status->faults
+                & PROTECTION_FAULT_OUTPUT_OVERVOLTAGE) == 0UL);
+    TEST_CHECK(!status->fault_snapshot.valid);
+
+    TEST_CHECK(App_ApplyAdcPairs(pair, 7002U));
+    App_FastStep20kHz();
+
+    status = App_GetStatus();
+    TEST_CHECK(status->state == FAULT_LATCH);
+    TEST_CHECK((status->faults
+                & PROTECTION_FAULT_OUTPUT_OVERVOLTAGE) != 0UL);
+    TEST_CHECK(status->fault_snapshot.valid);
+    TEST_CHECK(status->fault_snapshot.inverter_run_mode
+               == INVERTER_CLOSED_LOOP);
+    TEST_CHECK((status->fault_snapshot.faults
+                & PROTECTION_FAULT_OUTPUT_OVERVOLTAGE) != 0UL);
+    TEST_CHECK(status->fault_snapshot.sample_sequence == 7002U);
+    TEST_CHECK(TEST_NEAR(
+        status->fault_snapshot.dc_voltage_reference_v,
+        60.0f, 1.0e-6f));
+    TEST_CHECK(status->fault_snapshot.pc2_raw == 3500U);
+    TEST_CHECK(status->fault_snapshot.pc3_raw == 2110U);
+    TEST_CHECK(status->fault_snapshot.trigger_raw.pc0_raw == 2085U);
+    TEST_CHECK(status->fault_snapshot.trigger_raw.pc1_raw == 2085U);
+    TEST_CHECK(status->fault_snapshot.trigger_raw.pc2_raw == 3500U);
+    TEST_CHECK(status->fault_snapshot.trigger_raw.pc3_raw == 2110U);
+    TEST_CHECK(status->fault_snapshot.fast_history_count == 0U);
+    TEST_CHECK(!status->fault_snapshot.previous_control.valid);
+    TEST_CHECK(status->fault_snapshot.va_v > 32.0f);
+    TEST_CHECK(TEST_NEAR(
+        status->fault_snapshot.vab_v,
+        ((float)3500U - g_board_power_config.measurement.vab.offset_count)
+            * g_board_power_config.measurement.vab.gain,
+        1.0e-4f));
+
+    /* A later fault frame must not overwrite the first captured frame. */
+    pair[2] = ((uint32_t)2110U << 16) | 3900U;
+    TEST_CHECK(App_ApplyAdcPairs(pair, 7003U));
+    App_FastStep20kHz();
+    status = App_GetStatus();
+    TEST_CHECK(status->fault_snapshot.sample_sequence == 7002U);
+    TEST_CHECK(status->fault_snapshot.pc2_raw == 3500U);
+
+    /* A successful fault reset clears the snapshot for the next event. */
+    pair[2] = ((uint32_t)2110U << 16) | 2110U;
+    App_ResetFault();
+    TEST_CHECK(App_ApplyAdcPairs(pair, 7004U));
+    App_FastStep20kHz();
+    status = App_GetStatus();
+    TEST_CHECK(status->faults == PROTECTION_FAULT_NONE);
+    TEST_CHECK(!status->fault_snapshot.valid);
+    return true;
+}
+
+static bool Test_InputOvSnapshot(void)
+{
+    control_config_t cfg = Test_ValidFullBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw = {0};
+    uint16_t high_raw;
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(RectifierControl_Init(&app.rectifier, &cfg.rectifier));
+    TEST_CHECK(AppControl_SetMode(&app, MODE2_RECTIFIER));
+
+    command.dc_voltage_ref = 60.0f;
+    raw.iin = Test_RawFromPhysical(&cfg.measurement.iin, 0.0f);
+    high_raw = Test_RawFromPhysical(&cfg.measurement.vin, 65.5f);
+    raw.vin = high_raw;
+    raw.vdc = Test_RawFromPhysical(&cfg.measurement.vdc, 19.3f);
+    raw.valid = true;
+    raw.sequence = 9001U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK((out.faults
+                & PROTECTION_FAULT_INPUT_OVERVOLTAGE) == 0UL);
+    TEST_CHECK(!app.fault_snapshot.valid);
+
+    raw.sequence = 9002U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK((out.faults
+                & PROTECTION_FAULT_INPUT_OVERVOLTAGE) != 0UL);
+    TEST_CHECK(app.fault_snapshot.valid);
+    TEST_CHECK((app.fault_snapshot.faults
+                & PROTECTION_FAULT_INPUT_OVERVOLTAGE) != 0UL);
+    TEST_CHECK(app.fault_snapshot.sample_sequence == 9002U);
+    TEST_CHECK(app.fault_snapshot.vin_raw == high_raw);
+    TEST_CHECK(app.fault_snapshot.previous_vin_valid);
+    TEST_CHECK(app.fault_snapshot.previous_vin_sequence == 9001U);
+    TEST_CHECK(app.fault_snapshot.previous_vin_raw == high_raw);
+    TEST_CHECK(TEST_NEAR(app.fault_snapshot.vin_v, 65.5f, 0.11f));
+    TEST_CHECK(TEST_NEAR(
+        app.fault_snapshot.previous_vin_v, 65.5f, 0.11f));
+    TEST_CHECK(TEST_NEAR(app.fault_snapshot.vdc_v, 19.3f, 0.11f));
+
+    raw.vin = Test_RawFromPhysical(&cfg.measurement.vin, 0.0f);
+    raw.sequence = 9003U;
+    command.reset_fault = true;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.faults == PROTECTION_FAULT_NONE);
+    TEST_CHECK(!app.fault_snapshot.valid);
+    return true;
+}
+
+static bool Test_InputOcSnapshot(void)
+{
+    control_config_t cfg = Test_ValidFullBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw = {0};
+    uint16_t high_raw;
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(RectifierControl_Init(&app.rectifier, &cfg.rectifier));
+    TEST_CHECK(AppControl_SetMode(&app, MODE2_RECTIFIER));
+
+    command.dc_voltage_ref = 60.0f;
+    high_raw = Test_RawFromPhysical(&cfg.measurement.iin, 5.5f);
+    raw.iin = high_raw;
+    raw.vin = Test_RawFromPhysical(&cfg.measurement.vin, 0.0f);
+    raw.vdc = Test_RawFromPhysical(&cfg.measurement.vdc, 19.3f);
+    raw.valid = true;
+    raw.sequence = 9101U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK((out.faults
+                & PROTECTION_FAULT_INPUT_OVERCURRENT) == 0UL);
+    TEST_CHECK(!app.fault_snapshot.valid);
+
+    raw.sequence = 9102U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK((out.faults
+                & PROTECTION_FAULT_INPUT_OVERCURRENT) != 0UL);
+    TEST_CHECK(app.fault_snapshot.valid);
+    TEST_CHECK((app.fault_snapshot.faults
+                & PROTECTION_FAULT_INPUT_OVERCURRENT) != 0UL);
+    TEST_CHECK(app.fault_snapshot.sample_sequence == 9102U);
+    TEST_CHECK(app.fault_snapshot.iin_raw == high_raw);
+    TEST_CHECK(app.fault_snapshot.previous_iin_valid);
+    TEST_CHECK(app.fault_snapshot.previous_iin_sequence == 9101U);
+    TEST_CHECK(app.fault_snapshot.previous_iin_raw == high_raw);
+    TEST_CHECK(TEST_NEAR(app.fault_snapshot.iin_a, 5.5f, 0.01f));
+    TEST_CHECK(TEST_NEAR(
+        app.fault_snapshot.previous_iin_a, 5.5f, 0.01f));
+    TEST_CHECK(TEST_NEAR(app.fault_snapshot.vdc_v, 19.3f, 0.11f));
+
+    raw.iin = Test_RawFromPhysical(&cfg.measurement.iin, 0.0f);
+    raw.sequence = 9103U;
+    command.reset_fault = true;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.faults == PROTECTION_FAULT_NONE);
+    TEST_CHECK(!app.fault_snapshot.valid);
+    return true;
+}
+
+static bool Test_OutputOvDiagnosticHistory(void)
+{
+    control_config_t cfg = Test_ValidInverterBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw = {0};
+    unsigned int i;
+
+    cfg.measurement.ia = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.ib = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.vab = Test_Cal(2000.0f, 0.1f);
+    cfg.measurement.vbc = Test_Cal(2000.0f, 0.1f);
+    cfg.protection.output_voltage_abs_max_v = 32.0f;
+    cfg.state.self_test_confirm_samples = 1U;
+    cfg.state.ready_confirm_samples = 1U;
+    cfg.state.discharge_confirm_samples = 1U;
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(AppControl_SetMode(&app, MODE1_INVERTER));
+    raw.ia = 2000U;
+    raw.ib = 2000U;
+    raw.vab = 2000U;
+    raw.vbc = 2000U;
+    raw.valid = true;
+    command.enable = true;
+    command.dc_voltage_ref = 45.0f;
+
+    for (i = 1U; i <= 4U; i++)
+    {
+        raw.sequence = i;
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    }
+    TEST_CHECK(out.state == RUN);
+
+    /*
+     * Fill and wrap the 16-frame fast history. One safe 20 V line
+     * excursion also leaves a recognizable completed-cycle peak.
+     */
+    for (i = 0U; i < 360U; i++)
+    {
+        raw.ia = (uint16_t)(2000U + (i % 5U));
+        raw.ib = (uint16_t)(2000U + (i % 7U));
+        raw.vab = (uint16_t)(2000U + (i % 20U));
+        raw.vbc = (i == 100U) ? 2200U : 2000U;
+        raw.sequence = 5U + i;
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+        TEST_CHECK((out.faults
+                    & PROTECTION_FAULT_OUTPUT_OVERVOLTAGE) == 0UL);
+    }
+
+    raw.ia = 2011U;
+    raw.ib = 2022U;
+    raw.vab = 2500U;
+    raw.vbc = 2000U;
+    raw.sequence = 365U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state != FAULT_LATCH);
+    TEST_CHECK(!app.fault_snapshot.valid);
+
+    raw.sequence = 366U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state == FAULT_LATCH);
+    TEST_CHECK(app.fault_snapshot.valid);
+    TEST_CHECK(app.fault_snapshot.sample_sequence == 366U);
+    TEST_CHECK(app.fault_snapshot.fast_history_count
+               == APP_FAULT_FAST_HISTORY_DEPTH);
+    TEST_CHECK(app.fault_snapshot.fast_history[0].sample_sequence
+               == 350U);
+    TEST_CHECK(app.fault_snapshot.fast_history[15].sample_sequence
+               == 365U);
+    TEST_CHECK(app.fault_snapshot.fast_history[0].pc2_raw == 2005U);
+    TEST_CHECK(app.fault_snapshot.fast_history[15].pc2_raw == 2500U);
+    TEST_CHECK(app.fault_snapshot.fast_history[15].pc0_raw == 2022U);
+    TEST_CHECK(app.fault_snapshot.fast_history[15].pc1_raw == 2011U);
+    TEST_CHECK(app.fault_snapshot.trigger_raw.pc0_raw == 2022U);
+    TEST_CHECK(app.fault_snapshot.trigger_raw.pc1_raw == 2011U);
+    TEST_CHECK(app.fault_snapshot.trigger_raw.pc2_raw == 2500U);
+    TEST_CHECK(app.fault_snapshot.trigger_raw.pc3_raw == 2000U);
+    TEST_CHECK(app.fault_snapshot.previous_control.valid);
+    TEST_CHECK(app.fault_snapshot.previous_control.sample_sequence
+               == 365U);
+    TEST_CHECK(app.fault_snapshot.previous_control.applied_scale > 0.0f);
+    TEST_CHECK(app.fault_snapshot.cycle_peak_count >= 1U);
+    TEST_CHECK(app.fault_snapshot.cycle_peak_v[0] > 10.0f);
+    TEST_CHECK(app.fault_snapshot.partial_cycle_samples > 0U);
+    TEST_CHECK(app.fault_snapshot.partial_cycle_samples
+               < app.fault_recorder.cycle_target_samples);
+
+    /* A safe reset clears both the published event and all old history. */
+    command.enable = false;
+    command.reset_fault = true;
+    raw.ia = 2000U;
+    raw.ib = 2000U;
+    raw.vab = 2000U;
+    raw.vbc = 2000U;
+    raw.sequence = 367U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(!app.fault_snapshot.valid);
+    TEST_CHECK(app.fault_recorder.fast_history_count == 0U);
+    TEST_CHECK(app.fault_recorder.cycle_peak_count == 0U);
+
+    command.reset_fault = false;
+    raw.vab = 2500U;
+    raw.sequence = 368U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(!app.fault_snapshot.valid);
+    raw.sequence = 369U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(app.fault_snapshot.valid);
+    TEST_CHECK(app.fault_snapshot.fast_history_count == 0U);
+    TEST_CHECK(!app.fault_snapshot.previous_control.valid);
+    return true;
+}
+
+static bool Test_OutputOvNoStaleHistoryAfterStop(void)
+{
+    control_config_t cfg = Test_ValidInverterBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw = {0};
+    unsigned int i;
+
+    cfg.measurement.ia = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.ib = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.vab = Test_Cal(2000.0f, 0.1f);
+    cfg.measurement.vbc = Test_Cal(2000.0f, 0.1f);
+    cfg.state.self_test_confirm_samples = 1U;
+    cfg.state.ready_confirm_samples = 1U;
+    cfg.state.discharge_confirm_samples = 1U;
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(AppControl_SetMode(&app, MODE1_INVERTER));
+    raw.ia = 2000U;
+    raw.ib = 2000U;
+    raw.vab = 2000U;
+    raw.vbc = 2000U;
+    raw.valid = true;
+    command.enable = true;
+    command.dc_voltage_ref = 45.0f;
+
+    for (i = 1U; i <= 24U; i++)
+    {
+        raw.sequence = i;
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    }
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK(app.fault_recorder.active);
+    TEST_CHECK(app.fault_recorder.fast_history_count
+               == APP_FAULT_FAST_HISTORY_DEPTH);
+
+    command.enable = false;
+    raw.sequence = 25U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state == OFF);
+    TEST_CHECK(!app.fault_recorder.active);
+
+    raw.vab = 2500U;
+    raw.sequence = 26U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(!app.fault_snapshot.valid);
+    raw.sequence = 27U;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(app.fault_snapshot.valid);
+    TEST_CHECK(app.fault_snapshot.fast_history_count == 0U);
+    TEST_CHECK(app.fault_snapshot.cycle_peak_count == 0U);
+    TEST_CHECK(!app.fault_snapshot.previous_control.valid);
+    return true;
+}
+
 static bool Test_IsrFaultResetSemantics(void)
 {
     const AppStatus *status;
@@ -1031,11 +2073,19 @@ static bool Test_IsrFaultResetSemantics(void)
         App_GetStatus()->output_line_voltage_reference_v,
         59.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO,
         1.0e-5f));
+    TEST_CHECK(App_RequestMode(MODE2_RECTIFIER));
+    status = App_GetStatus();
+    TEST_CHECK(status->mode == MODE2_RECTIFIER);
+    TEST_CHECK(status->state == FAULT_LATCH);
+    TEST_CHECK(!status->pwm_allowed);
+    TEST_CHECK((status->faults & PROTECTION_FAULT_EXTERNAL) != 0U);
+    TEST_CHECK((status->faults & PROTECTION_FAULT_LOOP_OVERRUN) != 0U);
 
     App_ResetFault();
     TEST_CHECK(App_ApplyAdcPairs(pair, 2U));
     App_FastStep20kHz();
     TEST_CHECK(App_GetStatus()->faults == PROTECTION_FAULT_NONE);
+    TEST_CHECK(App_GetStatus()->mode == MODE2_RECTIFIER);
     TEST_CHECK(App_GetStatus()->inverter_run_mode
                == INVERTER_OPEN_LOOP);
 
@@ -1073,7 +2123,10 @@ int main(void)
     {
         {"measurement", Test_Measurement},
         {"dual ADC rank mapping", Test_AdcRankMapping},
+        {"mode-specific ADC diagnostics",
+         Test_ModeSpecificAdcDiagnostics},
         {"inverter-only ADC path", Test_InverterMeasurementPath},
+        {"rectifier-only ADC path", Test_RectifierMeasurementPath},
         {"phase recurrence", Test_PhaseRecurrence},
         {"PI anti-windup", Test_PiAntiWindup},
         {"Tustin QPR", Test_Qpr},
@@ -1082,12 +2135,24 @@ int main(void)
         {"inverter cascaded loops", Test_InverterCascade},
         {"inverter open loop", Test_InverterOpenLoop},
         {"rectifier synchronized loop", Test_RectifierControl},
+        {"production rectifier parameters",
+         Test_ProductionRectifierParameters},
         {"protection latch", Test_Protection},
         {"power state machine", Test_PowerState},
         {"board configuration gates", Test_BoardConfigGates},
+        {"mode validation cache", Test_ModeValidationCache},
         {"inverter-only app flow", Test_InverterOnlyAppFlow},
+        {"rectifier-only app flow", Test_RectifierOnlyAppFlow},
+        {"rectifier zero-cross start", Test_RectifierZeroCrossStart},
+        {"full-stage app flow", Test_FullStageAppFlow},
         {"open-loop protection", Test_OpenLoopProtection},
         {"public API and Vdc setting", Test_PublicApiAndVdcSetting},
+        {"input OC fault snapshot", Test_InputOcSnapshot},
+        {"input OV fault snapshot", Test_InputOvSnapshot},
+        {"output OV fault snapshot", Test_OutputOvSnapshot},
+        {"output OV diagnostic history", Test_OutputOvDiagnosticHistory},
+        {"output OV stale history guard",
+         Test_OutputOvNoStaleHistoryAfterStop},
         {"ISR fault reset semantics", Test_IsrFaultResetSemantics}
     };
     size_t i;

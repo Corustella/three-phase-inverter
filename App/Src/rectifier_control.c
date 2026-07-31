@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 static float RectifierControl_Clamp(float value, float low, float high)
 {
@@ -20,6 +21,76 @@ static void RectifierControl_ClearOutput(RectifierControlOutput *out)
 {
     *out = (RectifierControlOutput){0};
     RectifierPwm_SetNeutral(&out->pwm);
+}
+
+static void RectifierControl_InvalidateInputRms(RectifierControl *control)
+{
+    control->vin_square_sum = 0.0f;
+    control->vin_rms_v = 0.0f;
+    control->vin_square_index = 0U;
+    control->vin_square_count = 0U;
+    control->outer_count = 0U;
+    control->vin_rms_valid = false;
+}
+
+static void RectifierControl_ResetInputRms(RectifierControl *control)
+{
+    memset(control->vin_square_window, 0,
+           sizeof(control->vin_square_window));
+    RectifierControl_InvalidateInputRms(control);
+}
+
+static void RectifierControl_UpdateInputRms(RectifierControl *control,
+                                            float vin)
+{
+    float vin_square;
+    float oldest_square = 0.0f;
+
+    vin_square = vin * vin;
+    if (!isfinite(vin_square))
+    {
+        RectifierControl_InvalidateInputRms(control);
+        return;
+    }
+
+    if (control->vin_square_count
+        >= RECTIFIER_VIN_RMS_WINDOW_SAMPLES)
+    {
+        oldest_square =
+            control->vin_square_window[control->vin_square_index];
+    }
+    else
+    {
+        control->vin_square_count++;
+    }
+
+    control->vin_square_window[control->vin_square_index] = vin_square;
+    control->vin_square_sum += vin_square - oldest_square;
+    control->vin_square_index++;
+    if (control->vin_square_index
+        >= RECTIFIER_VIN_RMS_WINDOW_SAMPLES)
+    {
+        control->vin_square_index = 0U;
+    }
+
+    if (!isfinite(control->vin_square_sum))
+    {
+        RectifierControl_InvalidateInputRms(control);
+        return;
+    }
+
+    if (control->vin_square_count
+        >= RECTIFIER_VIN_RMS_WINDOW_SAMPLES)
+    {
+        control->vin_rms_v =
+            sqrtf(fmaxf(control->vin_square_sum, 0.0f)
+                  / (float)RECTIFIER_VIN_RMS_WINDOW_SAMPLES);
+        control->vin_rms_valid = isfinite(control->vin_rms_v);
+        if (!control->vin_rms_valid)
+        {
+            RectifierControl_InvalidateInputRms(control);
+        }
+    }
 }
 
 bool RectifierControl_Init(RectifierControl *control,
@@ -56,7 +127,11 @@ bool RectifierControl_Init(RectifierControl *control,
         || (fabsf(cfg->bridge_polarity) < 0.5f)
         || (cfg->duty_min < 0.0f)
         || (cfg->duty_max > 1.0f)
-        || (cfg->duty_min >= cfg->duty_max))
+        || (cfg->duty_min >= cfg->duty_max)
+        || (fabsf(cfg->sample_time_s * cfg->line_frequency_hz
+                  * (float)RECTIFIER_VIN_RMS_WINDOW_SAMPLES - 1.0f)
+            > (0.5f * cfg->sample_time_s
+               * cfg->line_frequency_hz)))
     {
         return false;
     }
@@ -101,8 +176,11 @@ void RectifierControl_Reset(RectifierControl *control)
     {
         PiController_Reset(&control->dc_pi, 0.0f);
         QprController_Reset(&control->current_qpr);
+        NotchFilter_Reset(&control->dc_notch, 0.0f);
         control->dc_reference_v = 0.0f;
         control->current_rms_a = 0.0f;
+        control->dc_voltage_filtered = 0.0f;
+        RectifierControl_ResetInputRms(control);
         control->soft_start_initialized = false;
     }
 }
@@ -122,14 +200,9 @@ static void RectifierControl_UpdateSlow(RectifierControl *control,
                                         const Measurements *measurement,
                                         bool enabled)
 {
-    float slow_sample_time;
-    float alpha;
-    float mean_square;
-    float rms_square;
     float dc_error;
 
-    /* 快环累积输入电压平方，到分频点统一更新 RMS、陷波和母线外环。 */
-    control->vin_square_sum += measurement->vin * measurement->vin;
+    /* Keep the 100 Hz notch and DC-voltage PI at 1 kHz. */
     if (control->outer_count + 1U < control->cfg.outer_loop_divider)
     {
         control->outer_count++;
@@ -137,16 +210,6 @@ static void RectifierControl_UpdateSlow(RectifierControl *control,
     }
 
     control->outer_count = 0U;
-    mean_square = control->vin_square_sum
-                / (float)control->cfg.outer_loop_divider;
-    control->vin_square_sum = 0.0f;
-    slow_sample_time = control->cfg.sample_time_s
-                     * (float)control->cfg.outer_loop_divider;
-    alpha = slow_sample_time
-          / (control->cfg.rms_filter_time_constant_s + slow_sample_time);
-    rms_square = control->vin_rms_v * control->vin_rms_v;
-    rms_square += alpha * (mean_square - rms_square);
-    control->vin_rms_v = sqrtf(fmaxf(rms_square, 0.0f));
     control->dc_voltage_filtered =
         NotchFilter_Step(&control->dc_notch, measurement->vdc);
 
@@ -173,22 +236,36 @@ bool RectifierControl_Step(RectifierControl *control,
     float inductor_voltage;
     float inductor_voltage_applied;
     float modulation;
+    bool control_enabled;
 
     if ((control == NULL) || (out == NULL) || !control->initialized)
     {
         return false;
     }
     RectifierControl_ClearOutput(out);
+    out->input_voltage_rms = control->vin_rms_v;
+    out->input_rms_valid = control->vin_rms_valid;
 
     if ((measurement == NULL) || !measurement->valid
         || !isfinite(measurement->vin)
         || !isfinite(measurement->iin)
         || !isfinite(measurement->vdc))
     {
+        RectifierControl_InvalidateInputRms(control);
+        out->input_voltage_rms = 0.0f;
+        out->input_rms_valid = false;
         return !enabled;
     }
 
-    if (enabled && !control->soft_start_initialized)
+    /*
+     * Keep a strict one-line-cycle moving RMS at the 20 kHz fast rate.
+     * A disabled controller still fills this window so state-machine
+     * preheating can complete without producing a control fault.
+     */
+    RectifierControl_UpdateInputRms(control, measurement->vin);
+    control_enabled = enabled && control->vin_rms_valid;
+
+    if (control_enabled && !control->soft_start_initialized)
     {
         /*
          * 从0 V参考完整起坡；若母线已被动充电，高于参考时PI下限为0，
@@ -197,7 +274,7 @@ bool RectifierControl_Step(RectifierControl *control,
         control->dc_reference_v = 0.0f;
         control->soft_start_initialized = true;
     }
-    if (enabled)
+    if (control_enabled)
     {
         dc_step = control->cfg.dc_reference_slew_v_per_s
                 * control->cfg.sample_time_s;
@@ -208,15 +285,16 @@ bool RectifierControl_Step(RectifierControl *control,
     }
 
     /*
-     * 20个快拍聚合后在1 kHz更新输入RMS、100 Hz陷波和母线外环；
-     * 快环电流参考直接由实测vin/vrms生成，避免固定50 Hz开环相位漂移。
+     * The 100 Hz notch and DC PI update every 20 fast samples at 1 kHz.
+     * The current reference still uses measured vin/vrms every fast sample.
      */
-    RectifierControl_UpdateSlow(control, measurement, enabled);
+    RectifierControl_UpdateSlow(control, measurement, control_enabled);
     out->dc_voltage_filtered = control->dc_voltage_filtered;
     out->dc_voltage_reference = control->dc_reference_v;
     out->input_voltage_rms = control->vin_rms_v;
+    out->input_rms_valid = control->vin_rms_valid;
 
-    if (!enabled)
+    if (!control_enabled)
     {
         QprController_Reset(&control->current_qpr);
         control->soft_start_initialized = false;

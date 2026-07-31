@@ -24,6 +24,7 @@ typedef struct control_config_t
 {
     bool config_valid;
     bool adc_calibrated;
+    bool rectifier_adc_calibrated;
     bool gate_driver_pins_valid;
     bool power_stage_valid;
     bool deadtime_valid;
@@ -50,11 +51,19 @@ extern const BoardPowerConfig g_board_power_config;
 const BoardPowerConfig *BoardPower_GetConfig(void);
 
 /**
- * @brief 完整校验板级安全标志、ADC 标定和所有控制参数。
+ * @brief 按运行模式校验板级安全标志、ADC 标定和对应控制参数。
  * @param[in] cfg 待检查的控制配置。
- * @return 所有安全就绪标志、标定系数、保护阈值及控制参数均合法时返回 true。
- * @warning config_valid 不能绕过其他检查；逆变所需五个 ADC 通道中任一
- *          零增益都会阻止进入 RUN，整流参数不参与本测试流程校验。
+ * @param[in] mode MODE0 校验全级，MODE1 仅校验逆变，MODE2 仅校验整流。
+ * @return 对应模式所需的安全标志、标定、保护阈值及控制参数合法时返回 true。
+ * @warning config_valid 不能绕过其余检查。
+ */
+bool BoardPower_ValidateModeConfig(const control_config_t *cfg,
+                                   app_mode_t mode);
+
+/**
+ * @brief 按 MODE0_FULL 完整校验板级配置，保留旧调用接口。
+ * @param[in] cfg 待检查的控制配置。
+ * @return 全级运行所需配置全部合法时返回 true。
  */
 bool BoardPower_ValidateConfig(const control_config_t *cfg);
 

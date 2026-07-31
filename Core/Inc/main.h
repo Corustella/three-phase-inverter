@@ -63,10 +63,10 @@ void Error_Handler(void);
 #define ADC_IIN_GPIO_Port GPIOA
 #define RECT_BKIN_Pin GPIO_PIN_6
 #define RECT_BKIN_GPIO_Port GPIOA
-#define ADC_IA_Pin GPIO_PIN_0
-#define ADC_IA_GPIO_Port GPIOC
-#define ADC_IB_Pin GPIO_PIN_1
+#define ADC_IB_Pin GPIO_PIN_0
 #define ADC_IB_GPIO_Port GPIOC
+#define ADC_IA_Pin GPIO_PIN_1
+#define ADC_IA_GPIO_Port GPIOC
 #define ADC_VAB_Pin GPIO_PIN_2
 #define ADC_VAB_GPIO_Port GPIOC
 #define ADC_VBC_Pin GPIO_PIN_3
