@@ -27,6 +27,7 @@ bool NotchFilter_Init(NotchFilter *notch,
         return false;
     }
 
+    /* 对模拟二阶陷波器使用双线性变换 s=2/T*(1-z^-1)/(1+z^-1)。 */
     k = 2.0f / sample_time_s;
     w2 = center_rad_s * center_rad_s;
     d0 = k * k + 2.0f * pole_damping * center_rad_s * k + w2;

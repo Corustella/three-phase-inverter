@@ -7,6 +7,7 @@
 #include "oled.h"
 #include "tim.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -145,21 +146,11 @@ static bool BoardRuntime_ApplyDelayedPwm(const AppPwmCommand *command)
         BoardRuntime_DisableInverter();
     }
 
-    if (!trip_detected && command->rectifier_enable_request)
-    {
-        /*
-         * 功率板定义：PC7/PB0为第一桥臂，对应TIM8 CH2/CH2N；
-         * PC6/PA7为第二桥臂，对应TIM8 CH1/CH1N。
-         */
-        TIM8->CCR2 = BoardRuntime_DutyToCompare(command->rectifier_a);
-        TIM8->CCR1 = BoardRuntime_DutyToCompare(command->rectifier_b);
-        TIM8->CCER |= BOARD_RECT_CCER_MASK;
-        __HAL_TIM_MOE_ENABLE(&htim8);
-    }
-    else
-    {
-        BoardRuntime_DisableRectifier();
-    }
+    /*
+     * TIM8 仅保持计数以产生 ADC1 外部触发；整流 CH1/CH2 和 MOE
+     * 在逆变测试固件中无条件保持关闭。
+     */
+    BoardRuntime_DisableRectifier();
 
     if (BoardRuntime_TripPending())
     {
@@ -206,7 +197,7 @@ static void BoardRuntime_ProcessAdcFrame(const uint32_t pairs[ADC_DUAL_RANK_COUN
     {
         /*
          * 当前采样计算出的占空比留到下一帧装载，与仿真中的一周期
-         * 计算延迟一致；第一次进入RUN仍保持两级MOE关闭。
+         * 计算延迟一致；第一次进入 RUN 仍保持逆变 MOE 关闭。
          */
         if (s_delayed_pwm_valid)
         {
@@ -232,7 +223,7 @@ static void BoardRuntime_ProcessAdcFrame(const uint32_t pairs[ADC_DUAL_RANK_COUN
     {
         s_max_fast_cycles = elapsed;
     }
-    if (elapsed > (SystemCoreClock / 50000U))
+    if (elapsed > (SystemCoreClock / 20000U))
     {
         BoardRuntime_LatchTrip(PROTECTION_FAULT_LOOP_OVERRUN);
     }
@@ -293,20 +284,31 @@ static void BoardRuntime_HandleShortKey(uint8_t key)
 
     switch (key)
     {
-    case 14U: /* 0 */
-        (void)App_RequestMode(MODE0_FULL);
-        break;
-    case 1U: /* 1 */
-        (void)App_RequestMode(MODE1_RECTIFIER);
+    case 1U: /* 1: closed-loop control */
+        (void)App_SetInverterRunMode(INVERTER_CLOSED_LOOP);
         break;
     case 2U: /* 2 */
-        (void)App_RequestMode(MODE2_INVERTER);
+        (void)App_SetInverterRunMode(INVERTER_OPEN_LOOP);
         break;
     case 4U: /* A */
         if (status != NULL)
         {
             (void)App_SetOutputFrequency(
                 (status->output_frequency_hz < 45.0f) ? 60U : 30U);
+        }
+        break;
+    case 8U: /* B: Vdc - 1 V */
+        if (status != NULL)
+        {
+            (void)App_SetDcVoltageReference(
+                status->dc_voltage_reference_v - 1.0f);
+        }
+        break;
+    case 12U: /* C: Vdc + 1 V */
+        if (status != NULL)
+        {
+            (void)App_SetDcVoltageReference(
+                status->dc_voltage_reference_v + 1.0f);
         }
         break;
     case 16U: /* D */
@@ -361,18 +363,6 @@ static void BoardRuntime_ScanKeys(uint32_t now)
     }
 }
 
-static const char *BoardRuntime_ModeText(app_mode_t mode)
-{
-    static const char *const names[] =
-    {
-        "MODE0 FULL",
-        "MODE1 RECT",
-        "MODE2 INV"
-    };
-
-    return ((uint32_t)mode < 3U) ? names[(uint32_t)mode] : "MODE?";
-}
-
 static const char *BoardRuntime_StateText(app_state_t state)
 {
     static const char *const names[] =
@@ -382,6 +372,19 @@ static const char *BoardRuntime_StateText(app_state_t state)
     };
 
     return ((uint32_t)state < 7U) ? names[(uint32_t)state] : "UNKNOWN";
+}
+
+static const char *BoardRuntime_ControlModeText(inverter_run_mode_t mode)
+{
+    if (mode == INVERTER_CLOSED_LOOP)
+    {
+        return "CTRL:CL";
+    }
+    if (mode == INVERTER_OPEN_LOOP)
+    {
+        return "CTRL:OL";
+    }
+    return "CTRL:??";
 }
 
 static uint32_t BoardRuntime_FirstFault(uint32_t faults)
@@ -399,12 +402,116 @@ static uint32_t BoardRuntime_FirstFault(uint32_t faults)
     return bit + 1U;
 }
 
+static const char *BoardRuntime_FaultText(uint32_t fault_code)
+{
+    static const char *const names[] =
+    {
+        "NONE",
+        "ADC INVALID",
+        "SAMPLE STALE",
+        "INPUT OC",
+        "PHASE OC",
+        "INPUT OV",
+        "DC OV",
+        "DC UV",
+        "OUTPUT OV",
+        "EXTERNAL/BKIN",
+        "LOOP OVERRUN",
+        "CONTROL",
+        "DC SET MISMATCH"
+    };
+
+    return (fault_code < (sizeof(names) / sizeof(names[0])))
+        ? names[fault_code] : "UNKNOWN";
+}
+
+static uint32_t BoardRuntime_ScaledMagnitude(float value,
+                                             float scale,
+                                             uint32_t maximum)
+{
+    uint32_t scaled;
+
+    if (!isfinite(value))
+    {
+        return 0U;
+    }
+    value = fabsf(value);
+    scaled = (uint32_t)(value * scale + 0.5f);
+    return (scaled > maximum) ? maximum : scaled;
+}
+
+static void BoardRuntime_ShowSignedHundredths(uint8_t x,
+                                              uint8_t y,
+                                              float value)
+{
+    uint32_t scaled =
+        BoardRuntime_ScaledMagnitude(value, 100.0f, 999U);
+
+    OLED_ShowChar(x, y, (value < 0.0f) ? '-' : '+', 8, 1);
+    OLED_ShowNum(x + 6U, y, scaled / 100U, 1, 8, 1);
+    OLED_ShowChar(x + 12U, y, '.', 8, 1);
+    OLED_ShowNum(x + 18U, y, scaled % 100U, 2, 8, 1);
+}
+
+static void BoardRuntime_ShowSignedTenths(uint8_t x,
+                                         uint8_t y,
+                                         float value)
+{
+    uint32_t scaled =
+        BoardRuntime_ScaledMagnitude(value, 10.0f, 999U);
+
+    OLED_ShowChar(x, y, (value < 0.0f) ? '-' : '+', 8, 1);
+    OLED_ShowNum(x + 6U, y, scaled / 10U, 2, 8, 1);
+    OLED_ShowChar(x + 18U, y, '.', 8, 1);
+    OLED_ShowNum(x + 24U, y, scaled % 10U, 1, 8, 1);
+}
+
+static void BoardRuntime_ShowUnsignedTenths(uint8_t x,
+                                           uint8_t y,
+                                           float value)
+{
+    uint32_t scaled;
+
+    if (!isfinite(value) || (value < 0.0f))
+    {
+        value = 0.0f;
+    }
+    scaled = (uint32_t)(value * 10.0f + 0.5f);
+    if (scaled > 999U)
+    {
+        scaled = 999U;
+    }
+    OLED_ShowNum(x, y, scaled / 10U, 2, 8, 1);
+    OLED_ShowChar(x + 12U, y, '.', 8, 1);
+    OLED_ShowNum(x + 18U, y, scaled % 10U, 1, 8, 1);
+}
+
+static void BoardRuntime_ShowUnsignedThousandths(uint8_t x,
+                                                uint8_t y,
+                                                float value)
+{
+    uint32_t scaled;
+
+    if (!isfinite(value) || (value < 0.0f))
+    {
+        value = 0.0f;
+    }
+    scaled = (uint32_t)(value * 1000.0f + 0.5f);
+    if (scaled > 9999U)
+    {
+        scaled = 9999U;
+    }
+    OLED_ShowNum(x, y, scaled / 1000U, 1, 8, 1);
+    OLED_ShowChar(x + 6U, y, '.', 8, 1);
+    OLED_ShowNum(x + 12U, y, scaled % 1000U, 3, 8, 1);
+}
+
 static void BoardRuntime_RefreshDisplay(void)
 {
     AppStatus status;
     const AppStatus *shared = App_GetStatus();
     uint32_t primask;
-    uint32_t vdc_tenths;
+    uint32_t fault_code;
 
     if (shared == NULL)
     {
@@ -418,36 +525,59 @@ static void BoardRuntime_RefreshDisplay(void)
     {
         __enable_irq();
     }
-
-    vdc_tenths = (status.dc_voltage_v > 0.0f)
-               ? (uint32_t)(status.dc_voltage_v * 10.0f + 0.5f) : 0U;
-    if (vdc_tenths > 9999U)
-    {
-        vdc_tenths = 9999U;
-    }
+    fault_code = BoardRuntime_FirstFault(status.faults);
 
     OLED_Clear();
-    OLED_ShowString(0, 0, (u8 *)BoardRuntime_ModeText(status.mode), 8, 1);
-    OLED_ShowString(0, 8, (u8 *)"STATE:", 8, 1);
-    OLED_ShowString(36, 8, (u8 *)BoardRuntime_StateText(status.state), 8, 1);
-    OLED_ShowString(0, 16, (u8 *)"FREQ:", 8, 1);
-    OLED_ShowNum(30, 16, (uint32_t)(status.output_frequency_hz + 0.5f),
+    OLED_ShowString(0, 0, (u8 *)"INV", 8, 1);
+    OLED_ShowString(24, 0,
+                    (u8 *)BoardRuntime_StateText(status.state), 8, 1);
+    OLED_ShowNum(96, 0,
+                 (uint32_t)(status.output_frequency_hz + 0.5f),
                  2, 8, 1);
-    OLED_ShowString(42, 16, (u8 *)"Hz", 8, 1);
-    OLED_ShowString(0, 24, (u8 *)"VDC:", 8, 1);
-    OLED_ShowNum(24, 24, vdc_tenths / 10U, 3, 8, 1);
-    OLED_ShowChar(42, 24, '.', 8, 1);
-    OLED_ShowNum(48, 24, vdc_tenths % 10U, 1, 8, 1);
-    OLED_ShowChar(54, 24, 'V', 8, 1);
-    OLED_ShowString(0, 32, (u8 *)"FAULT:", 8, 1);
-    OLED_ShowNum(36, 32, BoardRuntime_FirstFault(status.faults), 2, 8, 1);
-    OLED_ShowString(0, 40,
-                    (u8 *)(status.board_config_valid ? "CFG:OK" : "CFG:LOCKED"),
+    OLED_ShowString(108, 0, (u8 *)"Hz", 8, 1);
+
+    OLED_ShowString(0, 8, (u8 *)"IA:", 8, 1);
+    BoardRuntime_ShowSignedHundredths(18, 8, status.ia_a);
+    OLED_ShowString(66, 8, (u8 *)"IB:", 8, 1);
+    BoardRuntime_ShowSignedHundredths(84, 8, status.ib_a);
+
+    OLED_ShowString(0, 16, (u8 *)"AB:", 8, 1);
+    BoardRuntime_ShowSignedTenths(18, 16, status.vab_v);
+    OLED_ShowString(66, 16, (u8 *)"BC:", 8, 1);
+    BoardRuntime_ShowSignedTenths(84, 16, status.vbc_v);
+
+    OLED_ShowString(
+        0, 24,
+        (u8 *)BoardRuntime_ControlModeText(status.inverter_run_mode),
+        8, 1);
+    OLED_ShowString(66, 24, (u8 *)"SET:", 8, 1);
+    BoardRuntime_ShowUnsignedTenths(90, 24,
+                                    status.dc_voltage_reference_v);
+
+    OLED_ShowString(0, 32, (u8 *)"OUT:", 8, 1);
+    BoardRuntime_ShowUnsignedTenths(
+        24, 32, status.output_line_voltage_reference_v);
+    OLED_ShowString(66, 32, (u8 *)"FLT:", 8, 1);
+    OLED_ShowNum(90, 32, fault_code, 2, 8, 1);
+
+    OLED_ShowString(0, 40, (u8 *)"K:", 8, 1);
+    BoardRuntime_ShowUnsignedThousandths(
+        12, 40, APP_INVERTER_OUTPUT_LINE_RMS_RATIO);
+    OLED_ShowString(66, 40,
+                    (u8 *)(status.pwm_allowed ? "PWM:ON" : "PWM:OFF"),
                     8, 1);
-    OLED_ShowString(0, 48, (u8 *)"MAXCYC:", 8, 1);
-    OLED_ShowNum(42, 48,
-                 (s_max_fast_cycles > 99999U) ? 99999U : s_max_fast_cycles,
-                 5, 8, 1);
+    if (fault_code != 0U)
+    {
+        OLED_ShowString(0, 48, (u8 *)"ERR:", 8, 1);
+        OLED_ShowString(24, 48,
+                        (u8 *)BoardRuntime_FaultText(fault_code), 8, 1);
+        OLED_ShowString(0, 56, (u8 *)"*HOLD2S RESET", 8, 1);
+    }
+    else
+    {
+        OLED_ShowString(0, 48, (u8 *)"1:CL 2:OL A:Hz", 8, 1);
+        OLED_ShowString(0, 56, (u8 *)"B:- C:+ #2S D:STOP", 8, 1);
+    }
     OLED_Refresh();
 }
 

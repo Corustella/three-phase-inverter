@@ -99,8 +99,8 @@ static bool Test_AdcRankMapping(void)
     TEST_CHECK(Measurement_UnpackDualAdcPairs(pair, 99U, 9U, &raw));
     TEST_CHECK(raw.iin == 101U);
     TEST_CHECK(raw.vin == 202U);
-    TEST_CHECK(raw.ia == 303U);
-    TEST_CHECK(raw.ib == 404U);
+    TEST_CHECK(raw.ib == 303U);
+    TEST_CHECK(raw.ia == 404U);
     TEST_CHECK(raw.vab == 505U);
     TEST_CHECK(raw.vbc == 606U);
     TEST_CHECK(raw.vdc == 707U);
@@ -110,6 +110,48 @@ static bool Test_AdcRankMapping(void)
     pair[3] = ((uint32_t)212U << 16) | 707U;
     TEST_CHECK(!Measurement_UnpackDualAdcPairs(pair, 100U, 9U, &raw));
     TEST_CHECK(!raw.valid);
+    return true;
+}
+
+static bool Test_InverterMeasurementPath(void)
+{
+    MeasurementCalibration cal = {0};
+    uint32_t pair[4];
+    AdcRawFrame raw;
+    Measurements m;
+
+    cal.ia = Test_Cal(100.0f, 1.0f);
+    cal.ib = Test_Cal(100.0f, 1.0f);
+    cal.vab = Test_Cal(100.0f, 1.0f);
+    cal.vbc = Test_Cal(100.0f, 1.0f);
+
+    TEST_CHECK(!Measurement_CalibrationValid(&cal));
+    TEST_CHECK(Measurement_InverterCalibrationValid(&cal));
+
+    pair[0] = ((uint32_t)4000U << 16) | 1U;
+    pair[1] = ((uint32_t)120U << 16) | 110U;
+    pair[2] = ((uint32_t)80U << 16) | 130U;
+    pair[3] = UINT32_MAX;
+    TEST_CHECK(Measurement_UnpackInverterAdcPairs(pair, 101U, &raw));
+    TEST_CHECK(raw.valid);
+    TEST_CHECK(raw.iin == 0U);
+    TEST_CHECK(raw.vin == 0U);
+    TEST_CHECK(raw.vdc == 0U);
+    TEST_CHECK(raw.vin_diag == 0U);
+    TEST_CHECK(Measurement_ConvertInverter(&cal, &raw, &m));
+    TEST_CHECK(TEST_NEAR(m.iin, 0.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.vin, 0.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.ia, 20.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.ib, 10.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.ic, -30.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.vab, 30.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.vbc, -20.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(m.vdc, 0.0f, 1.0e-6f));
+    TEST_CHECK(m.sequence == 101U);
+
+    cal.vbc.gain = 0.0f;
+    TEST_CHECK(!Measurement_InverterCalibrationValid(&cal));
+    TEST_CHECK(!Measurement_ConvertInverter(&cal, &raw, &m));
     return true;
 }
 
@@ -376,6 +418,107 @@ static bool Test_InverterCascade(void)
     return true;
 }
 
+static bool Test_InverterOpenLoop(void)
+{
+    InverterControl first;
+    InverterControl second;
+    InverterControlOutput out_first;
+    InverterControlOutput out_second;
+    InverterControlConfig cfg = Test_InverterConfig();
+    Measurements m_first = {0};
+    Measurements m_second = {0};
+    float saved_qpr_state;
+    unsigned int i;
+
+    cfg.reference_slew_v_per_s = 100.0f;
+    m_first.valid = true;
+    m_first.vdc = 60.0f;
+    m_first.ia = 1.0f;
+    m_first.ib = -0.5f;
+    m_first.vab = 25.0f;
+    m_first.vbc = -10.0f;
+    m_second = m_first;
+    m_second.ia = -3.0f;
+    m_second.ib = 2.0f;
+    m_second.vab = -40.0f;
+    m_second.vbc = 35.0f;
+
+    TEST_CHECK(InverterControl_Init(&first, &cfg));
+    TEST_CHECK(InverterControl_Init(&second, &cfg));
+    InverterControl_SetReference(&first, 10.0f);
+    InverterControl_SetReference(&second, 10.0f);
+
+    first.voltage_alpha_qpr.y1 = 7.0f;
+    first.current_beta_qpr.e1 = -4.0f;
+    second.voltage_alpha_qpr.y1 = 7.0f;
+    second.current_beta_qpr.e1 = -4.0f;
+    saved_qpr_state = first.voltage_alpha_qpr.y1;
+
+    TEST_CHECK(InverterControl_StepOpenLoop(
+        &first, &m_first, true, &out_first));
+    TEST_CHECK(InverterControl_StepOpenLoop(
+        &second, &m_second, true, &out_second));
+    TEST_CHECK(out_first.valid && out_first.pwm.valid);
+    TEST_CHECK(TEST_NEAR(first.reference_rms,
+                         cfg.reference_slew_v_per_s
+                             * cfg.sample_time_s,
+                         1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.voltage_command.alpha,
+                         out_first.reference.alpha, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.voltage_command.beta,
+                         out_first.reference.beta, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.current_reference.alpha,
+                         0.0f, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.current_reference.beta,
+                         0.0f, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.pwm.duty_a,
+                         out_second.pwm.duty_a, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.pwm.duty_b,
+                         out_second.pwm.duty_b, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.pwm.duty_c,
+                         out_second.pwm.duty_c, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(first.voltage_alpha_qpr.y1,
+                         saved_qpr_state, 1.0e-7f));
+
+    cfg.reference_slew_v_per_s = 1.0e6f;
+    for (i = 0U; i < 2U; i++)
+    {
+        InverterControl sweep;
+        InverterControlOutput sweep_out;
+        Measurements sweep_m = {0};
+        float vdc = (i == 0U) ? 30.0f : 65.0f;
+        unsigned int sample;
+
+        sweep_m.valid = true;
+        sweep_m.vdc = vdc;
+        TEST_CHECK(InverterControl_Init(&sweep, &cfg));
+        InverterControl_SetReference(
+            &sweep,
+            vdc * APP_INVERTER_OUTPUT_LINE_RMS_RATIO
+                * APP_INV_SQRT3_F);
+        for (sample = 0U; sample < 400U; sample++)
+        {
+            TEST_CHECK(InverterControl_StepOpenLoop(
+                &sweep, &sweep_m, true, &sweep_out));
+            TEST_CHECK(!sweep_out.pwm.saturated);
+            TEST_CHECK((sweep_out.pwm.duty_a >= cfg.duty_min)
+                    && (sweep_out.pwm.duty_a <= cfg.duty_max));
+            TEST_CHECK((sweep_out.pwm.duty_b >= cfg.duty_min)
+                    && (sweep_out.pwm.duty_b <= cfg.duty_max));
+            TEST_CHECK((sweep_out.pwm.duty_c >= cfg.duty_min)
+                    && (sweep_out.pwm.duty_c <= cfg.duty_max));
+        }
+    }
+
+    TEST_CHECK(InverterControl_StepOpenLoop(
+        &first, &m_first, false, &out_first));
+    TEST_CHECK(TEST_NEAR(first.reference_rms, 0.0f, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.pwm.duty_a, 0.5f, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.pwm.duty_b, 0.5f, 1.0e-7f));
+    TEST_CHECK(TEST_NEAR(out_first.pwm.duty_c, 0.5f, 1.0e-7f));
+    return true;
+}
+
 static RectifierControlConfig Test_RectifierConfig(void)
 {
     RectifierControlConfig cfg = {0};
@@ -543,18 +686,175 @@ static control_config_t Test_ValidBoardConfig(void)
     cfg.power_stage_valid = true;
     cfg.deadtime_valid = true;
     cfg.protection_thresholds_valid = true;
-    cfg.measurement.iin.gain = 1.0f;
-    cfg.measurement.vin.gain = 1.0f;
     cfg.measurement.ia.gain = 1.0f;
     cfg.measurement.ib.gain = 1.0f;
     cfg.measurement.vab.gain = 1.0f;
     cfg.measurement.vbc.gain = 1.0f;
-    cfg.measurement.vdc.gain = 1.0f;
+    cfg.measurement.vdc.gain = 0.0f;
     cfg.inverter.voltage_qpr_kp = 1.0f;
     cfg.inverter.current_qpr_kp = 1.0f;
-    cfg.rectifier.dc_pi_kp = 1.0f;
-    cfg.rectifier.current_qpr_kp = 1.0f;
     return cfg;
+}
+
+static bool Test_InverterOnlyAppFlow(void)
+{
+    control_config_t cfg = Test_ValidBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw = {0};
+    unsigned int i;
+
+    cfg.measurement.ia = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.ib = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.vab = Test_Cal(2000.0f, 0.1f);
+    cfg.measurement.vbc = Test_Cal(2000.0f, 0.1f);
+    cfg.protection.dc_voltage_min_run_v = 10.0f;
+    cfg.state.self_test_confirm_samples = 1U;
+    cfg.state.ready_confirm_samples = 1U;
+    cfg.state.discharge_confirm_samples = 1U;
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(app.mode == MODE2_INVERTER);
+    TEST_CHECK(app.inverter_run_mode == INVERTER_CLOSED_LOOP);
+    TEST_CHECK(!app.rectifier.initialized);
+    TEST_CHECK(!AppControl_SetMode(&app, MODE0_FULL));
+    TEST_CHECK(!AppControl_SetMode(&app, MODE1_RECTIFIER));
+    TEST_CHECK(AppControl_SetMode(&app, MODE2_INVERTER));
+    TEST_CHECK(AppControl_SetInverterRunMode(
+        &app, INVERTER_OPEN_LOOP));
+    TEST_CHECK(app.inverter_run_mode == INVERTER_OPEN_LOOP);
+    TEST_CHECK(!AppControl_SetInverterRunMode(
+        &app, (inverter_run_mode_t)2));
+    TEST_CHECK(AppControl_SetInverterRunMode(
+        &app, INVERTER_CLOSED_LOOP));
+
+    raw.ia = 2000U;
+    raw.ib = 2000U;
+    raw.vab = 2000U;
+    raw.vbc = 2000U;
+    raw.vdc = UINT16_MAX;
+    raw.valid = true;
+    command.enable = true;
+    command.precharge_done = false;
+    command.phase_ready = false;
+    /* 比例模式必须忽略独立输出参考，只按 Vdc 推导。 */
+    command.inverter_vrms_ref = 1.0f;
+    command.dc_voltage_ref = 30.0f;
+
+    for (i = 1U; i <= 4U; i++)
+    {
+        raw.sequence = i;
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    }
+
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK(out.pwm_allowed);
+    TEST_CHECK(out.inverter.enabled);
+    TEST_CHECK(!AppControl_SetInverterRunMode(
+        &app, INVERTER_OPEN_LOOP));
+    TEST_CHECK(!out.rectifier.enabled);
+    TEST_CHECK(TEST_NEAR(out.rectifier.leg_a, 0.5f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(out.measurement.vdc, 0.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        app.inverter.reference_target_rms,
+        30.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO
+            * APP_INV_SQRT3_F,
+        1.0e-5f));
+
+    command.dc_voltage_ref = 65.0f;
+    raw.sequence++;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(TEST_NEAR(
+        app.inverter.reference_target_rms,
+        65.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO
+            * APP_INV_SQRT3_F,
+        1.0e-5f));
+
+    command.dc_voltage_ref = 30.0f;
+    raw.vdc = 0U;
+    raw.sequence++;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.pwm_allowed);
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK((out.faults & PROTECTION_FAULT_DC_OVERVOLTAGE) == 0U);
+    TEST_CHECK((out.faults & PROTECTION_FAULT_DC_UNDERVOLTAGE) == 0U);
+    TEST_CHECK((out.faults & PROTECTION_FAULT_DC_MISMATCH) == 0U);
+    TEST_CHECK(TEST_NEAR(
+        app.inverter.reference_target_rms,
+        30.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO
+            * APP_INV_SQRT3_F,
+        1.0e-5f));
+
+    command.enable = false;
+    raw.sequence++;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state == OFF);
+    TEST_CHECK(!out.pwm_allowed);
+    TEST_CHECK(!out.inverter.enabled);
+    TEST_CHECK(!out.rectifier.enabled);
+    TEST_CHECK(AppControl_SetInverterRunMode(
+        &app, INVERTER_OPEN_LOOP));
+
+    return true;
+}
+
+static bool Test_OpenLoopProtection(void)
+{
+    control_config_t cfg = Test_ValidBoardConfig();
+    AppControl app;
+    AppCommand command = {0};
+    AppOutput out;
+    AdcRawFrame raw = {0};
+    unsigned int i;
+
+    cfg.measurement.ia = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.ib = Test_Cal(2000.0f, 0.01f);
+    cfg.measurement.vab = Test_Cal(2000.0f, 0.1f);
+    cfg.measurement.vbc = Test_Cal(2000.0f, 0.1f);
+    cfg.state.self_test_confirm_samples = 1U;
+    cfg.state.ready_confirm_samples = 1U;
+    cfg.state.discharge_confirm_samples = 1U;
+
+    TEST_CHECK(AppControl_Init(&app));
+    app.cfg = &cfg;
+    TEST_CHECK(AppControl_SetInverterRunMode(
+        &app, INVERTER_OPEN_LOOP));
+
+    raw.ia = 2000U;
+    raw.ib = 2000U;
+    raw.vab = 2000U;
+    raw.vbc = 2000U;
+    raw.vdc = UINT16_MAX;
+    raw.valid = true;
+    command.enable = true;
+    command.dc_voltage_ref = 30.0f;
+
+    for (i = 1U; i <= 4U; i++)
+    {
+        raw.sequence = i;
+        TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    }
+    TEST_CHECK(out.state == RUN);
+    TEST_CHECK(out.pwm_allowed);
+    TEST_CHECK(out.inverter.enabled);
+    TEST_CHECK(app.inverter_run_mode == INVERTER_OPEN_LOOP);
+
+    raw.ia = 2500U;
+    raw.sequence++;
+    TEST_CHECK(AppControl_Step(&app, &raw, &command, &out));
+    TEST_CHECK(out.state == FAULT_LATCH);
+    TEST_CHECK(!out.pwm_allowed);
+    TEST_CHECK(!out.inverter.enabled);
+    TEST_CHECK((out.faults & PROTECTION_FAULT_PHASE_OVERCURRENT) != 0U);
+    TEST_CHECK(AppControl_SetInverterRunMode(
+        &app, INVERTER_CLOSED_LOOP));
+    TEST_CHECK(app.inverter_run_mode == INVERTER_CLOSED_LOOP);
+    TEST_CHECK(app.state.state == FAULT_LATCH);
+    TEST_CHECK((app.protection.latched_faults
+                & PROTECTION_FAULT_PHASE_OVERCURRENT) != 0U);
+    return true;
 }
 
 static bool Test_BoardConfigGates(void)
@@ -562,6 +862,27 @@ static bool Test_BoardConfigGates(void)
     control_config_t cfg = Test_ValidBoardConfig();
 
     TEST_CHECK(BoardPower_ValidateConfig(&cfg));
+    cfg.dc_voltage_ref = 29.0f;
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    cfg.dc_voltage_ref = 65.0f;
+    cfg.output_line_voltage_rms =
+        65.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO;
+    TEST_CHECK(BoardPower_ValidateConfig(&cfg));
+    cfg.dc_voltage_ref = 66.0f;
+    cfg.output_line_voltage_rms =
+        66.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO;
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    cfg.dc_voltage_ref = APP_INVERTER_DC_VOLTAGE_DEFAULT_V;
+    cfg.output_line_voltage_rms =
+        APP_INVERTER_DC_VOLTAGE_DEFAULT_V
+        * APP_INVERTER_OUTPUT_LINE_RMS_RATIO;
+    cfg.rectifier.sample_time_s = 0.0f;
+    cfg.rectifier.dc_pi_kp = 0.0f;
+    cfg.rectifier.current_qpr_kp = 0.0f;
+    TEST_CHECK(BoardPower_ValidateConfig(&cfg));
+    cfg.measurement.ia.gain = 0.0f;
+    TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
+    cfg.measurement.ia.gain = 1.0f;
     cfg.adc_calibrated = false;
     TEST_CHECK(!BoardPower_ValidateConfig(&cfg));
     cfg.adc_calibrated = true;
@@ -583,7 +904,7 @@ static bool Test_BoardConfigGates(void)
     return true;
 }
 
-static bool Test_PublicApiHardLock(void)
+static bool Test_PublicApiAndVdcSetting(void)
 {
     const AppStatus *status;
     const AppPwmCommand *pwm;
@@ -593,36 +914,52 @@ static bool Test_PublicApiHardLock(void)
     App_Init();
     status = App_GetStatus();
     TEST_CHECK(status != NULL);
-    TEST_CHECK(!BoardPower_ConfigValid());
+    TEST_CHECK(BoardPower_ConfigValid());
     TEST_CHECK(status->state == OFF);
-    TEST_CHECK(!status->board_config_valid);
+    TEST_CHECK(status->board_config_valid);
+    TEST_CHECK(status->mode == MODE2_INVERTER);
+    TEST_CHECK(status->inverter_run_mode == INVERTER_CLOSED_LOOP);
     TEST_CHECK(TEST_NEAR(status->output_line_voltage_reference_v,
                          32.0f, 1.0e-5f));
     TEST_CHECK(TEST_NEAR(status->dc_voltage_reference_v,
                          60.0f, 1.0e-5f));
+    TEST_CHECK(!App_RequestMode(MODE0_FULL));
+    TEST_CHECK(!App_RequestMode(MODE1_RECTIFIER));
     TEST_CHECK(App_RequestMode(MODE2_INVERTER));
+    TEST_CHECK(App_SetInverterRunMode(INVERTER_OPEN_LOOP));
+    TEST_CHECK(App_GetStatus()->inverter_run_mode
+               == INVERTER_OPEN_LOOP);
+    TEST_CHECK(App_SetInverterRunMode(INVERTER_CLOSED_LOOP));
+    TEST_CHECK(!App_SetInverterRunMode((inverter_run_mode_t)2));
     TEST_CHECK(App_SetOutputFrequency(30U));
-    TEST_CHECK(App_SetOutputLineVoltageReference(40.0f));
+    TEST_CHECK(App_SetOutputLineVoltageReference(32.0f));
+    TEST_CHECK(!App_SetOutputLineVoltageReference(30.0f));
+    TEST_CHECK(!App_SetOutputLineVoltageReference(40.0f));
     TEST_CHECK(!App_SetOutputLineVoltageReference(300.0f));
-    TEST_CHECK(App_SetDcVoltageReference(100.0f));
-    TEST_CHECK(!App_SetDcVoltageReference(500.0f));
+    TEST_CHECK(!App_SetDcVoltageReference(29.0f));
+    TEST_CHECK(App_SetDcVoltageReference(65.0f));
+    TEST_CHECK(TEST_NEAR(
+        App_GetStatus()->output_line_voltage_reference_v,
+        65.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO, 1.0e-5f));
+    TEST_CHECK(!App_SetDcVoltageReference(66.0f));
+    TEST_CHECK(App_SetDcVoltageReference(30.0f));
+    TEST_CHECK(TEST_NEAR(
+        App_GetStatus()->output_line_voltage_reference_v,
+        16.0f, 1.0e-5f));
+    TEST_CHECK(App_SetOutputLineVoltageReference(16.0f));
 
     pair[0] = ((uint32_t)2048U << 16) | 2048U;
-    pair[1] = ((uint32_t)2048U << 16) | 2048U;
-    pair[2] = ((uint32_t)2048U << 16) | 2048U;
-    pair[3] = ((uint32_t)2048U << 16) | 2048U;
-    pair[3] = ((uint32_t)2056U << 16) | 2048U;
+    pair[1] = ((uint32_t)2085U << 16) | 2085U;
+    pair[2] = ((uint32_t)2110U << 16) | 2110U;
+    pair[3] = ((uint32_t)2048U << 16) | 1833U;
     TEST_CHECK(App_ApplyAdcPairs(pair, 1U));
-    pair[3] = ((uint32_t)2057U << 16) | 2048U;
+    pair[3] = ((uint32_t)3000U << 16) | 1833U;
     TEST_CHECK(App_ApplyAdcPairs(pair, 2U));
-    pair[3] = ((uint32_t)2058U << 16) | 2048U;
-    TEST_CHECK(!App_ApplyAdcPairs(pair, 3U));
-    App_ResetFault();
-    pair[3] = ((uint32_t)2048U << 16) | 2048U;
-    App_SetPrechargeDone(true);
-    App_SetPhaseReady(true);
+    TEST_CHECK(App_SetInverterRunMode(INVERTER_OPEN_LOOP));
     App_RequestStart();
-    for (i = 1U; i <= 50U; i++)
+    TEST_CHECK(!App_SetInverterRunMode(INVERTER_CLOSED_LOOP));
+    TEST_CHECK(!App_SetDcVoltageReference(31.0f));
+    for (i = 3U; i <= 50U; i++)
     {
         TEST_CHECK(App_ApplyAdcPairs(pair, i));
         App_FastStep20kHz();
@@ -630,12 +967,33 @@ static bool Test_PublicApiHardLock(void)
 
     status = App_GetStatus();
     pwm = App_GetPwmCommand();
-    TEST_CHECK(status->state == OFF);
-    TEST_CHECK(!status->pwm_allowed);
-    TEST_CHECK(!pwm->inverter_enable_request);
+    TEST_CHECK(status->state == RUN);
+    TEST_CHECK(status->pwm_allowed);
+    TEST_CHECK(status->inverter_run_mode == INVERTER_OPEN_LOOP);
+    TEST_CHECK(!App_SetInverterRunMode(INVERTER_CLOSED_LOOP));
+    TEST_CHECK(pwm->inverter_enable_request);
     TEST_CHECK(!pwm->rectifier_enable_request);
-    TEST_CHECK(TEST_NEAR(pwm->inverter_a, 0.5f, 1.0e-6f));
     TEST_CHECK(TEST_NEAR(pwm->rectifier_a, 0.5f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(status->dc_voltage_v, 0.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(status->dc_voltage_reference_v, 30.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        status->output_line_voltage_reference_v,
+        30.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO,
+        1.0e-4f));
+    TEST_CHECK(!App_SetDcVoltageReference(60.0f));
+
+    App_RequestStop();
+    for (i = 51U; i <= 75U; i++)
+    {
+        TEST_CHECK(App_ApplyAdcPairs(pair, i));
+        App_FastStep20kHz();
+    }
+    TEST_CHECK(App_GetStatus()->state == OFF);
+    TEST_CHECK(App_SetInverterRunMode(INVERTER_CLOSED_LOOP));
+    TEST_CHECK(App_SetDcVoltageReference(60.0f));
+    TEST_CHECK(TEST_NEAR(
+        App_GetStatus()->output_line_voltage_reference_v,
+        32.0f, 1.0e-5f));
 
     App_TripFromISR(PROTECTION_FAULT_EXTERNAL);
     TEST_CHECK(!App_GetPwmCommand()->inverter_enable_request);
@@ -659,11 +1017,37 @@ static bool Test_IsrFaultResetSemantics(void)
     TEST_CHECK(App_ApplyAdcPairs(pair, 1U));
     App_FastStep20kHz();
     status = App_GetStatus();
+    TEST_CHECK(status->state == FAULT_LATCH);
+    TEST_CHECK(!status->pwm_allowed);
     TEST_CHECK((status->faults & PROTECTION_FAULT_EXTERNAL) != 0U);
     TEST_CHECK((status->faults & PROTECTION_FAULT_LOOP_OVERRUN) != 0U);
+    TEST_CHECK(App_SetInverterRunMode(INVERTER_OPEN_LOOP));
+    TEST_CHECK(App_GetStatus()->inverter_run_mode
+               == INVERTER_OPEN_LOOP);
+    TEST_CHECK(App_SetDcVoltageReference(59.0f));
+    TEST_CHECK(TEST_NEAR(App_GetStatus()->dc_voltage_reference_v,
+                         59.0f, 1.0e-6f));
+    TEST_CHECK(TEST_NEAR(
+        App_GetStatus()->output_line_voltage_reference_v,
+        59.0f * APP_INVERTER_OUTPUT_LINE_RMS_RATIO,
+        1.0e-5f));
 
     App_ResetFault();
     TEST_CHECK(App_ApplyAdcPairs(pair, 2U));
+    App_FastStep20kHz();
+    TEST_CHECK(App_GetStatus()->faults == PROTECTION_FAULT_NONE);
+    TEST_CHECK(App_GetStatus()->inverter_run_mode
+               == INVERTER_OPEN_LOOP);
+
+    App_TripFromISR(PROTECTION_FAULT_LOOP_OVERRUN);
+    TEST_CHECK(App_ApplyAdcPairs(pair, 3U));
+    App_FastStep20kHz();
+    status = App_GetStatus();
+    TEST_CHECK((status->faults & PROTECTION_FAULT_LOOP_OVERRUN) != 0U);
+    TEST_CHECK((status->faults & PROTECTION_FAULT_EXTERNAL) == 0U);
+
+    App_ResetFault();
+    TEST_CHECK(App_ApplyAdcPairs(pair, 4U));
     App_FastStep20kHz();
     TEST_CHECK(App_GetStatus()->faults == PROTECTION_FAULT_NONE);
 
@@ -689,17 +1073,21 @@ int main(void)
     {
         {"measurement", Test_Measurement},
         {"dual ADC rank mapping", Test_AdcRankMapping},
+        {"inverter-only ADC path", Test_InverterMeasurementPath},
         {"phase recurrence", Test_PhaseRecurrence},
         {"PI anti-windup", Test_PiAntiWindup},
         {"Tustin QPR", Test_Qpr},
         {"Tustin notch", Test_Notch},
         {"SVPWM and rectifier PWM", Test_Modulation},
         {"inverter cascaded loops", Test_InverterCascade},
+        {"inverter open loop", Test_InverterOpenLoop},
         {"rectifier synchronized loop", Test_RectifierControl},
         {"protection latch", Test_Protection},
         {"power state machine", Test_PowerState},
         {"board configuration gates", Test_BoardConfigGates},
-        {"public API hard lock", Test_PublicApiHardLock},
+        {"inverter-only app flow", Test_InverterOnlyAppFlow},
+        {"open-loop protection", Test_OpenLoopProtection},
+        {"public API and Vdc setting", Test_PublicApiAndVdcSetting},
         {"ISR fault reset semantics", Test_IsrFaultResetSemantics}
     };
     size_t i;

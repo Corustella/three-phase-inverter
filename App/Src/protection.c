@@ -58,6 +58,7 @@ uint32_t Protection_Evaluate(Protection *protection,
     }
     else
     {
+        /* 序号不变表示控制循环重复使用旧帧，连续达到阈值后报采样陈旧。 */
         if (!protection->sequence_seen)
         {
             protection->sequence_seen = true;
@@ -121,6 +122,7 @@ uint32_t Protection_Evaluate(Protection *protection,
         faults |= PROTECTION_FAULT_LOOP_OVERRUN;
     }
 
+    /* active 反映本拍状态，latched 按位保留历史，直到显式且安全地复位。 */
     protection->active_faults = faults;
     protection->latched_faults |= faults;
     return faults;

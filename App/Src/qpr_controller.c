@@ -44,6 +44,7 @@ bool QprController_Init(QprController *qpr,
         return false;
     }
 
+    /* 对带宽有限的谐振支路使用 Tustin 变换，比例支路保持独立。 */
     k = 2.0f / sample_time_s;
     d0 = k * k + 2.0f * bandwidth_rad_s * k
        + resonance_rad_s * resonance_rad_s;

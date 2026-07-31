@@ -92,8 +92,8 @@ void MX_TIM1_Init(void)
   sBreakDeadTimeConfig.OffStateRunMode = TIM_OSSR_ENABLE;
   sBreakDeadTimeConfig.OffStateIDLEMode = TIM_OSSI_ENABLE;
   sBreakDeadTimeConfig.LockLevel = TIM_LOCKLEVEL_OFF;
-  /* 25 DTG约为149 ns，仅为无功率联调占位值，实测前配置锁禁止RUN。 */
-  sBreakDeadTimeConfig.DeadTime = 25;
+  /* TIM1=168 MHz、CKD=DIV1：DTG=0x94编码为168个tDTS，即1.000 us。 */
+  sBreakDeadTimeConfig.DeadTime = 148;
   sBreakDeadTimeConfig.BreakState = TIM_BREAK_ENABLE;
   sBreakDeadTimeConfig.BreakPolarity = TIM_BREAKPOLARITY_HIGH;
   sBreakDeadTimeConfig.AutomaticOutput = TIM_AUTOMATICOUTPUT_DISABLE;

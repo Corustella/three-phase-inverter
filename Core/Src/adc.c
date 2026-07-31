@@ -82,7 +82,7 @@ void MX_ADC1_Init(void)
     Error_Handler();
   }
 
-  /** Configure for the selected ADC regular channel its corresponding rank in the sequencer and its sample time.
+  /** Configure PC0 (output current Ib) as ADC1 rank 2.
   */
   sConfig.Channel = ADC_CHANNEL_10;
   sConfig.Rank = 2;
@@ -91,7 +91,7 @@ void MX_ADC1_Init(void)
     Error_Handler();
   }
 
-  /** Configure for the selected ADC regular channel its corresponding rank in the sequencer and its sample time.
+  /** Configure PC2 (output line voltage Uab) as ADC1 rank 3.
   */
   sConfig.Channel = ADC_CHANNEL_12;
   sConfig.Rank = 3;
@@ -156,7 +156,7 @@ void MX_ADC2_Init(void)
     Error_Handler();
   }
 
-  /** Configure PC1 (output current Ib) as ADC2 rank 2.
+  /** Configure PC1 (output current Ia) as ADC2 rank 2.
   */
   sConfig.Channel = ADC_CHANNEL_11;
   sConfig.Rank = 2;
@@ -165,7 +165,7 @@ void MX_ADC2_Init(void)
     Error_Handler();
   }
 
-  /** Configure PC3 (output line voltage Vbc) as ADC2 rank 3.
+  /** Configure PC3 (output line voltage Ubc) as ADC2 rank 3.
   */
   sConfig.Channel = ADC_CHANNEL_13;
   sConfig.Rank = 3;

@@ -67,12 +67,14 @@ float PiController_Step(PiController *pi, float error)
         return 0.0f;
     }
 
+    /* 积分项用梯形法离散，降低固定采样周期下的相位与幅值误差。 */
     integral_old = pi->integrator;
     pi->integrator += 0.5f * pi->ki * pi->sample_time_s
                     * (error + pi->error_prev);
     unsaturated = pi->kp * error + pi->integrator;
     output = PiController_Clamp(unsaturated, pi->out_min, pi->out_max);
 
+    /* 优先使用反算抗饱和；kaw=0 时冻结会加重饱和的积分方向。 */
     if (output != unsaturated)
     {
         if (pi->kaw > 0.0f)

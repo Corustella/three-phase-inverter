@@ -37,6 +37,7 @@ static uint8_t Svpwm_Sector(float alpha, float beta)
         return 0U;
     }
 
+    /* 用 αβ 平面三条 60° 边界判定扇区，零矢量单独记为扇区 0。 */
     root3_alpha = APP_SQRT3_F * alpha;
     if (beta >= 0.0f)
     {

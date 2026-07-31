@@ -7,3 +7,7 @@ Release/
 *.list
 *.bin
 *.hex
+*.autosave
+*.mexw64
+*.slxc
+simulink/slprj/

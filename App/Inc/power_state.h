@@ -35,7 +35,20 @@ typedef struct
     bool pwm_allowed;
 } PowerStateMachine;
 
+/**
+ * @brief 初始化电源状态机到 OFF，并禁止 PWM。
+ * @param[out] machine 电源状态机实例；NULL 将被忽略。
+ */
 void PowerState_Init(PowerStateMachine *machine);
+
+/**
+ * @brief 根据启停请求、联锁、测量和故障执行一次电源状态跳转。
+ * @param[in,out] machine 电源状态机实例。
+ * @param[in] cfg 自检、就绪和放电条件的连续确认拍数。
+ * @param[in] input 当前请求、联锁、测量有效性和故障输入。
+ * @note 仅在 RUN 且所有安全条件同时满足时置 pwm_allowed=true；
+ *       任一活动或锁存故障都会立即进入 FAULT_LATCH。
+ */
 void PowerState_Step(PowerStateMachine *machine,
                      const PowerStateConfig *cfg,
                      const PowerStateInput *input);

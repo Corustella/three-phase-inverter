@@ -128,6 +128,7 @@ static void RectifierControl_UpdateSlow(RectifierControl *control,
     float rms_square;
     float dc_error;
 
+    /* 快环累积输入电压平方，到分频点统一更新 RMS、陷波和母线外环。 */
     control->vin_square_sum += measurement->vin * measurement->vin;
     if (control->outer_count + 1U < control->cfg.outer_loop_divider)
     {

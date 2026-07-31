@@ -181,17 +181,18 @@ bool InverterControl_SetFrequency(InverterControl *control,
     return true;
 }
 
-bool InverterControl_Step(InverterControl *control,
-                          const Measurements *measurement,
-                          bool enabled,
-                          InverterControlOutput *out)
+static bool InverterControl_StepInternal(InverterControl *control,
+                                         const Measurements *measurement,
+                                         bool enabled,
+                                         bool closed_loop,
+                                         InverterControlOutput *out)
 {
     float max_step;
     float peak;
     float error_alpha;
     float error_beta;
-    float current_error_alpha;
-    float current_error_beta;
+    float current_error_alpha = 0.0f;
+    float current_error_beta = 0.0f;
 
     if ((control == NULL) || (out == NULL) || !control->initialized)
     {
@@ -232,36 +233,47 @@ bool InverterControl_Step(InverterControl *control,
     /* 正相序约定：A=sinθ，B=sin(θ-120°)，C=sin(θ+120°)。 */
     out->reference.alpha = peak * control->phase.sin_value;
     out->reference.beta = -peak * control->phase.cos_value;
-    out->measured = Measurement_VoltageAlphaBeta(measurement);
-    error_alpha = out->reference.alpha - out->measured.alpha;
-    error_beta = out->reference.beta - out->measured.beta;
-    out->current_reference.alpha =
-        QprController_Step(&control->voltage_alpha_qpr, error_alpha);
-    out->current_reference.beta =
-        QprController_Step(&control->voltage_beta_qpr, error_beta);
-    out->current_measured = Measurement_CurrentAlphaBeta(measurement);
-    current_error_alpha =
-        out->current_reference.alpha - out->current_measured.alpha;
-    current_error_beta =
-        out->current_reference.beta - out->current_measured.beta;
+    if (closed_loop)
+    {
+        out->measured = Measurement_VoltageAlphaBeta(measurement);
+        error_alpha = out->reference.alpha - out->measured.alpha;
+        error_beta = out->reference.beta - out->measured.beta;
+        out->current_reference.alpha =
+            QprController_Step(&control->voltage_alpha_qpr, error_alpha);
+        out->current_reference.beta =
+            QprController_Step(&control->voltage_beta_qpr, error_beta);
+        out->current_measured = Measurement_CurrentAlphaBeta(measurement);
+        current_error_alpha =
+            out->current_reference.alpha - out->current_measured.alpha;
+        current_error_beta =
+            out->current_reference.beta - out->current_measured.beta;
 
     /* 电压外环给出i*，电流内环再给出逆变桥电压指令。 */
-    out->voltage_command.alpha =
-        control->cfg.feedforward_gain * out->reference.alpha
-        + QprController_Step(&control->current_alpha_qpr,
-                             current_error_alpha);
-    out->voltage_command.beta =
-        control->cfg.feedforward_gain * out->reference.beta
-        + QprController_Step(&control->current_beta_qpr,
-                             current_error_beta);
-    out->voltage_command.alpha =
-        InverterControl_Clamp(out->voltage_command.alpha,
-                              -control->cfg.command_limit_v,
-                              control->cfg.command_limit_v);
-    out->voltage_command.beta =
-        InverterControl_Clamp(out->voltage_command.beta,
-                              -control->cfg.command_limit_v,
-                              control->cfg.command_limit_v);
+        out->voltage_command.alpha =
+            control->cfg.feedforward_gain * out->reference.alpha
+            + QprController_Step(&control->current_alpha_qpr,
+                                 current_error_alpha);
+        out->voltage_command.beta =
+            control->cfg.feedforward_gain * out->reference.beta
+            + QprController_Step(&control->current_beta_qpr,
+                                 current_error_beta);
+        out->voltage_command.alpha =
+            InverterControl_Clamp(out->voltage_command.alpha,
+                                  -control->cfg.command_limit_v,
+                                  control->cfg.command_limit_v);
+        out->voltage_command.beta =
+            InverterControl_Clamp(out->voltage_command.beta,
+                                  -control->cfg.command_limit_v,
+                                  control->cfg.command_limit_v);
+    }
+    else
+    {
+        /*
+         * Diagnostic open loop ignores voltage/current feedback. The
+         * common soft-start, phase generator and SVPWM limits still apply.
+         */
+        out->voltage_command = out->reference;
+    }
 
     out->valid = Svpwm_Generate(out->voltage_command.alpha,
                                 out->voltage_command.beta,
@@ -269,7 +281,7 @@ bool InverterControl_Step(InverterControl *control,
                                 control->cfg.duty_min,
                                 control->cfg.duty_max,
                                 &out->pwm);
-    if (out->valid)
+    if (out->valid && closed_loop)
     {
         QprController_TrackOutput(
             &control->current_alpha_qpr,
@@ -284,4 +296,22 @@ bool InverterControl_Step(InverterControl *control,
     }
     PhaseRecurrence_Step(&control->phase);
     return out->valid;
+}
+
+bool InverterControl_Step(InverterControl *control,
+                          const Measurements *measurement,
+                          bool enabled,
+                          InverterControlOutput *out)
+{
+    return InverterControl_StepInternal(control, measurement, enabled,
+                                        true, out);
+}
+
+bool InverterControl_StepOpenLoop(InverterControl *control,
+                                  const Measurements *measurement,
+                                  bool enabled,
+                                  InverterControlOutput *out)
+{
+    return InverterControl_StepInternal(control, measurement, enabled,
+                                        false, out);
 }

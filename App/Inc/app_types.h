@@ -82,6 +82,12 @@ typedef enum app_mode_t
     MODE2_INVERTER = 2
 } app_mode_t;
 
+typedef enum inverter_run_mode_t
+{
+    INVERTER_CLOSED_LOOP = 0,
+    INVERTER_OPEN_LOOP = 1
+} inverter_run_mode_t;
+
 typedef enum app_state_t
 {
     OFF = 0,
@@ -107,11 +113,16 @@ typedef struct
 typedef struct
 {
     app_mode_t mode;
+    inverter_run_mode_t inverter_run_mode;
     app_state_t state;
     float output_frequency_hz;
     float dc_voltage_v;
     float output_line_voltage_reference_v;
     float dc_voltage_reference_v;
+    float ia_a;
+    float ib_a;
+    float vab_v;
+    float vbc_v;
     fault_flags_t faults;
     uint32_t sample_sequence;
     bool board_config_valid;

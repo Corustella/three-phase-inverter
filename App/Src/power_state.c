@@ -11,6 +11,7 @@ static bool PowerState_Confirmed(PowerStateMachine *machine,
                                  bool condition,
                                  uint16_t required)
 {
+    /* 条件必须连续成立；任一拍失效都重新计数，抑制联锁信号抖动。 */
     if (!condition)
     {
         machine->confirm_count = 0U;
@@ -53,6 +54,7 @@ void PowerState_Step(PowerStateMachine *machine,
     faulted = (input->active_faults != 0UL)
            || (input->latched_faults != 0UL);
 
+    /* 故障优先级高于所有正常状态跳转，并立即撤销 PWM 许可。 */
     if (faulted)
     {
         PowerState_Enter(machine, FAULT_LATCH);
